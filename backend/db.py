@@ -94,6 +94,8 @@ def init_db() -> None:
             masked_text TEXT NOT NULL,
             masked_entities_json TEXT NOT NULL,
             file_path TEXT,
+            file_hash TEXT,
+            verification_json TEXT,
             created_at REAL NOT NULL
         );
 
@@ -126,6 +128,7 @@ def init_db() -> None:
             file TEXT NOT NULL,
             ocr_conf TEXT NOT NULL,
             review_note TEXT NOT NULL,
+            verification_json TEXT,
             created_at REAL NOT NULL
         );
 
@@ -178,6 +181,8 @@ def init_db() -> None:
             actions_json TEXT NOT NULL,
             turns_json TEXT NOT NULL,
             file_path TEXT,
+            file_hash TEXT,
+            verification_json TEXT,
             created_at REAL NOT NULL
         );
         """
@@ -255,8 +260,51 @@ def init_db() -> None:
             ),
         )
 
+    # Safe schema migrations for existing SQLite databases
+    doc_cols = {r["name"] for r in cur.execute("PRAGMA table_info(documents)").fetchall()}
+    if "file_hash" not in doc_cols:
+        cur.execute("ALTER TABLE documents ADD COLUMN file_hash TEXT")
+    if "verification_json" not in doc_cols:
+        cur.execute("ALTER TABLE documents ADD COLUMN verification_json TEXT")
+
+    inv_cols = {r["name"] for r in cur.execute("PRAGMA table_info(invoices)").fetchall()}
+    if "verification_json" not in inv_cols:
+        cur.execute("ALTER TABLE invoices ADD COLUMN verification_json TEXT")
+
     conn.commit()
     conn.close()
+
+
+def confirm_document_verification(doc_id: str, org_id: str, actor: str = "Администратор") -> bool:
+    conn = get_conn()
+    row = conn.execute(
+        "SELECT name, verification_json FROM documents WHERE id = ? AND org_id = ?",
+        (doc_id, org_id),
+    ).fetchone()
+    if not row:
+        conn.close()
+        return False
+    doc_name = row["name"]
+    ver = json.loads(row["verification_json"] or "{}") if row["verification_json"] else {}
+    ver["orgMatchStatus"] = "MATCH"
+    ver["orgMatchLabel"] = "Потврдено од корисник"
+    ver["legitimacyStatus"] = "VERIFIED"
+    ver["legitimacyLabel"] = "Потврдено како легитимно"
+    ver["score"] = max(int(ver.get("score") or 0), 95)
+    ver["confirmedBy"] = actor
+    ver["confirmedAt"] = datetime.now().strftime("%d.%m.%Y %H:%M")
+    ver_json = json.dumps(ver, ensure_ascii=False)
+    conn.execute("UPDATE documents SET verification_json = ? WHERE id = ? AND org_id = ?", (ver_json, doc_id, org_id))
+    conn.execute("UPDATE invoices SET verification_json = ? WHERE file = ? AND org_id = ?", (ver_json, doc_name, org_id))
+    conn.commit()
+    conn.close()
+    add_audit_log(
+        org_id=org_id,
+        actor=actor,
+        extension="Ревизија",
+        action=f"Корисникот потврди припадност кон организацијата и легитимност за {doc_name}",
+    )
+    return True
 
 
 def list_organizations() -> list[dict[str, Any]]:
@@ -835,6 +883,7 @@ def serialize_workspace_state(org_id: str) -> dict[str, Any]:
                 "maskedEntities": json.loads(d["masked_entities_json"] or "[]"),
                 "rawLines": masked_lines,
                 "hasDownload": True,
+                "verification": json.loads(d["verification_json"]) if d.get("verification_json") else None,
             }
         )
 
@@ -919,6 +968,7 @@ def serialize_workspace_state(org_id: str) -> dict[str, Any]:
                 "file": inv["file"],
                 "ocrConf": inv["ocr_conf"],
                 "reviewNote": inv["review_note"],
+                "verification": json.loads(inv["verification_json"]) if inv.get("verification_json") else None,
             }
         )
 

@@ -1,9 +1,11 @@
 import csv
+import hashlib
 import io
 import json
 import re
 import time
-from datetime import datetime
+import uuid
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -362,12 +364,383 @@ def _fallback_regex_invoice(text: str, filename: str) -> dict[str, Any] | None:
         "is_invoice": True,
         "invoice_id": inv_id,
         "vendor": vendor,
+        "recipient": _extract_recipient_from_text(text),
         "dept": dept,
         "date": date_s,
         "net_mkd": net,
         "vat_rate": vat_rate,
         "vat_mkd": vat,
         "total_mkd": total,
+    }
+
+
+_MK_TO_LATIN = str.maketrans(
+    {
+        "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "ѓ": "gj", "е": "e",
+        "ж": "zh", "з": "z", "ѕ": "dz", "и": "i", "ј": "j", "к": "k", "л": "l",
+        "љ": "lj", "м": "m", "н": "n", "њ": "nj", "о": "o", "п": "p", "р": "r",
+        "с": "s", "т": "t", "ќ": "kj", "у": "u", "ф": "f", "х": "h", "ц": "c",
+        "ч": "ch", "џ": "dzh", "ш": "sh",
+    }
+)
+_CORP_SUFFIX_RE = re.compile(
+    r"\b(dooel|doo|ad|jp|sp|d\.o\.o\.e\.l\.?|d\.o\.o\.?|a\.d\.?|ltd|llc|inc|gmbh|skopje|bitola|tetovo|ohrid|veles|kumanovo|strumica|gostivar)\b",
+    re.IGNORECASE,
+)
+
+
+def _normalize_org_name(name: str) -> str:
+    s = str(name or "").lower().translate(_MK_TO_LATIN)
+    s = _CORP_SUFFIX_RE.sub(" ", s)
+    s = re.sub(r"[^a-z0-9]+", " ", s).strip()
+    return s
+
+
+def _org_tokens(name: str) -> set[str]:
+    return {t for t in _normalize_org_name(name).split() if len(t) >= 3}
+
+
+def _extract_recipient_from_text(text: str) -> str:
+    if not text:
+        return ""
+    patterns = [
+        r"(?:ПРИМАЧ|КУПУВАЧ|КОМИТЕНТ|НАРАЧАТЕЛ|КЛИЕНТ|ДО КОМПАНИЈА|BILL\s*TO|RECIPIENT|BUYER|CLIENT)\s*[:\-]\s*([^\n|]{3,95})",
+        r"(?:^|\n)\s*ДО\s*[:\-]\s*([^\n|]{3,95})",
+    ]
+    for pat in patterns:
+        m = re.search(pat, text, re.IGNORECASE)
+        if m:
+            val = re.sub(r"\s+", " ", m.group(1)).strip(" .,-;")
+            if val and not val.startswith("["):
+                return val
+    return ""
+
+
+def _parse_calendar_date(date_str: str) -> datetime | None:
+    s = str(date_str or "").strip()
+    for fmt in ("%d.%m.%Y", "%d/%m/%Y", "%d-%m-%Y", "%Y-%m-%d", "%Y.%m.%d"):
+        try:
+            return datetime.strptime(s, fmt)
+        except ValueError:
+            continue
+    return None
+
+
+def _verify_document_legitimacy(
+    org_id: str,
+    raw_text: str,
+    masked_text: str,
+    filename: str,
+    file_hash: str,
+    parsed_invoice: dict[str, Any] | None = None,
+    audit: dict[str, Any] | None = None,
+    is_csv: bool = False,
+) -> dict[str, Any]:
+    """Deterministic + AI-assisted check confirming recipient org ownership & fiscal legitimacy."""
+    conn = db.get_conn()
+    org_row = conn.execute(
+        "SELECT name, subtitle, site_domain FROM organizations WHERE id = ?",
+        (org_id,),
+    ).fetchone()
+    dup_doc = conn.execute(
+        "SELECT name FROM documents WHERE org_id = ? AND file_hash = ? LIMIT 1",
+        (org_id, file_hash),
+    ).fetchone()
+
+    dup_inv_row = None
+    if parsed_invoice and parsed_invoice.get("is_invoice"):
+        v_name = str(parsed_invoice.get("vendor") or "").strip()
+        v_date = str(parsed_invoice.get("date") or "").strip()
+        v_total = round(_parse_number(parsed_invoice.get("total_mkd")))
+        if v_name and v_total > 0:
+            dup_inv_row = conn.execute(
+                """
+                SELECT id FROM invoices
+                WHERE org_id = ? AND LOWER(vendor) = LOWER(?) AND date = ? AND ABS(amount - ?) <= 5
+                LIMIT 1
+                """,
+                (org_id, v_name, v_date, v_total),
+            ).fetchone()
+    conn.close()
+
+    org_name = org_row["name"] if org_row else "Моја Организација"
+    org_domain = (org_row["site_domain"] if org_row else "") or ""
+    org_norm = _normalize_org_name(org_name)
+    org_toks = _org_tokens(org_name)
+    domain_stem = re.sub(r"^https?://(www\.)?", "", org_domain.lower()).split("/")[0].split(".")[0]
+
+    # 1. Recipient Organization Match
+    ai_recipient = str((parsed_invoice or {}).get("recipient") or "").strip()
+    regex_recipient = _extract_recipient_from_text(raw_text) or _extract_recipient_from_text(masked_text)
+    detected_recipient = ai_recipient if (ai_recipient and not ai_recipient.startswith("[")) else regex_recipient
+
+    doc_norm_full = _normalize_org_name(raw_text)
+    rec_norm = _normalize_org_name(detected_recipient)
+    rec_toks = _org_tokens(detected_recipient)
+
+    org_mentioned_in_body = bool(
+        (org_norm and len(org_norm) >= 4 and org_norm in doc_norm_full)
+        or (len(org_toks) >= 1 and sum(1 for t in org_toks if t in doc_norm_full) >= max(1, len(org_toks) - 1) and org_norm != "moja organizacija")
+        or (domain_stem and len(domain_stem) >= 4 and domain_stem in raw_text.lower())
+    )
+
+    if detected_recipient:
+        token_overlap = len(org_toks & rec_toks)
+        is_rec_match = bool(
+            (org_norm and rec_norm and (org_norm in rec_norm or rec_norm in org_norm))
+            or (len(org_toks) > 0 and token_overlap >= max(1, min(len(org_toks), len(rec_toks))))
+            or (domain_stem and len(domain_stem) >= 4 and domain_stem in detected_recipient.lower())
+        )
+        if is_rec_match:
+            org_match_status = "MATCH"
+            org_match_label = f"Усогласено со {org_name}"
+            org_check_status = "pass"
+            org_check_detail = f"Примачот „{detected_recipient}“ се совпаѓа со активната организација."
+        else:
+            org_match_status = "MISMATCH"
+            org_match_label = f"Друг примач: {detected_recipient}"
+            org_check_status = "fail"
+            org_check_detail = (
+                f"Документот е адресиран до „{detected_recipient}“, а вие работите во „{org_name}“."
+            )
+    elif org_mentioned_in_body:
+        org_match_status = "MATCH"
+        org_match_label = f"Пронајдено во текстот ({org_name})"
+        org_check_status = "pass"
+        org_check_detail = f"Името/доменот на „{org_name}“ е пронајдено во содржината на документот."
+    else:
+        org_match_status = "UNSPECIFIED"
+        org_match_label = "Ненаведен примач"
+        org_check_status = "warn"
+        org_check_detail = (
+            f"Не е јасно наведен примач во датотеката. Потврдете дека документот припаѓа на „{org_name}“."
+        )
+
+    checks: list[dict[str, str]] = [
+        {
+            "id": "org_recipient",
+            "label": "Примач / Организација",
+            "status": org_check_status,
+            "detail": org_check_detail,
+        }
+    ]
+
+    # 2. Duplicate check
+    is_duplicate = bool(dup_doc or dup_inv_row)
+    if dup_doc:
+        checks.append(
+            {
+                "id": "duplicate",
+                "label": "Проверка за дупликат",
+                "status": "fail",
+                "detail": f"Идентична датотека (SHA-256) веќе е прикачена како „{dup_doc['name']}“.",
+            }
+        )
+    elif dup_inv_row:
+        checks.append(
+            {
+                "id": "duplicate",
+                "label": "Проверка за дупликат",
+                "status": "warn",
+                "detail": f"Веќе постои фактура ({dup_inv_row['id']}) со ист добавувач, датум и износ.",
+            }
+        )
+    else:
+        checks.append(
+            {
+                "id": "duplicate",
+                "label": "Проверка за дупликат",
+                "status": "pass",
+                "detail": "Нема претходно прикачен дупликат во оваа организација.",
+            }
+        )
+
+    # 3. Issuer / Vendor & Document Identifier
+    vendor_val = str((parsed_invoice or {}).get("vendor") or "").strip()
+    inv_id_val = str((parsed_invoice or {}).get("invoice_id") or "").strip()
+    has_id_in_text = bool(inv_id_val or re.search(r"\b(?:FAK|INV|ФАК|БР\.?)[-\s#]*[A-Z0-9\-]{3,20}\b", raw_text, re.IGNORECASE))
+    if is_csv:
+        checks.append(
+            {
+                "id": "issuer",
+                "label": "Структура и издавач",
+                "status": "pass",
+                "detail": "Табеларен CSV запис со структурирани колони за добавувачи и броеви.",
+            }
+        )
+    elif vendor_val and vendor_val != Path(filename).stem and has_id_in_text:
+        checks.append(
+            {
+                "id": "issuer",
+                "label": "Издавач и број",
+                "status": "pass",
+                "detail": f"Препознаен издавач „{vendor_val}“ и број на документ ({inv_id_val or 'присутен'}).",
+            }
+        )
+    elif vendor_val or has_id_in_text:
+        checks.append(
+            {
+                "id": "issuer",
+                "label": "Издавач и број",
+                "status": "warn",
+                "detail": "Недостасува целосно име на издавач или стандарден број на фактура.",
+            }
+        )
+    else:
+        checks.append(
+            {
+                "id": "issuer",
+                "label": "Издавач и број",
+                "status": "fail",
+                "detail": "Не може да се потврди легитимен издавач или идентификациски број.",
+            }
+        )
+
+    # 4. Date validity
+    date_candidate = str((parsed_invoice or {}).get("date") or "").strip()
+    if not date_candidate:
+        dm = re.search(r"\b(\d{1,2}[./\-]\d{1,2}[./\-]\d{4})\b", raw_text)
+        date_candidate = dm.group(1) if dm else ""
+    parsed_dt = _parse_calendar_date(date_candidate)
+    now_dt = datetime.now()
+    if is_csv and not parsed_dt:
+        checks.append(
+            {
+                "id": "date",
+                "label": "Валидност на датум",
+                "status": "pass",
+                "detail": "Датумите се валидираат поединечно по редови во CSV.",
+            }
+        )
+    elif parsed_dt and datetime(2015, 1, 1) <= parsed_dt <= (now_dt + timedelta(days=45)):
+        checks.append(
+            {
+                "id": "date",
+                "label": "Валидност на датум",
+                "status": "pass",
+                "detail": f"Валиден датум на документ ({date_candidate}).",
+            }
+        )
+    elif parsed_dt:
+        checks.append(
+            {
+                "id": "date",
+                "label": "Валидност на датум",
+                "status": "warn",
+                "detail": f"Невообичаен датум ({date_candidate}) — проверете дали е оригинален.",
+            }
+        )
+    else:
+        checks.append(
+            {
+                "id": "date",
+                "label": "Валидност на датум",
+                "status": "warn",
+                "detail": "Не е препознаен јасен датум на издавање во документот.",
+            }
+        )
+
+    # 5. Macedonian Fiscal / Tax ID (ЕДБ) or Bank Account (IBAN / Жиро)
+    has_tax_or_bank = bool(
+        re.search(
+            r"(?:ЕДБ|EDB|Даночен\s+број|MK\d{11,13}|MK07\d{15}|IBAN|Жиро\s+сметка|Трансакциска|Сметка\s*[:\-]\s*\d{3}|\[IBAN_|\[TAX_ID_)",
+            raw_text + "\n" + masked_text,
+            re.IGNORECASE,
+        )
+    )
+    if has_tax_or_bank:
+        checks.append(
+            {
+                "id": "fiscal_id",
+                "label": "Даночен број (ЕДБ) / Жиро сметка",
+                "status": "pass",
+                "detail": "Пронајден фискален/даночен или банкарски идентификатор (ЕДБ/IBAN/жиро).",
+            }
+        )
+    elif is_csv:
+        checks.append(
+            {
+                "id": "fiscal_id",
+                "label": "Даночен број (ЕДБ) / Жиро сметка",
+                "status": "warn",
+                "detail": "CSV прегледот не содржи ЕДБ/жиро колони — потврдете со оригинални PDF/слики.",
+            }
+        )
+    else:
+        checks.append(
+            {
+                "id": "fiscal_id",
+                "label": "Даночен број (ЕДБ) / Жиро сметка",
+                "status": "warn",
+                "detail": "Недостасува ЕДБ (даночен број) или банкарска сметка — задолжителни за легитимна МК фактура.",
+            }
+        )
+
+    # 6. VAT & Arithmetic Integrity
+    if audit:
+        legal_rates = {0.0, 5.0, 10.0, 18.0}
+        stated_rate = round(float(audit.get("vat_rate") or 0), 1)
+        if audit.get("status") == "Потврдено" and stated_rate in legal_rates:
+            checks.append(
+                {
+                    "id": "math_vat",
+                    "label": "Математика и ДДВ интегритет",
+                    "status": "pass",
+                    "detail": f"Основица + ДДВ ({stated_rate:g}%) точно се совпаѓа со вкупниот износ.",
+                }
+            )
+        else:
+            checks.append(
+                {
+                    "id": "math_vat",
+                    "label": "Математика и ДДВ интегритет",
+                    "status": "warn",
+                    "detail": str(audit.get("review_note") or "Пронајдена разлика во ДДВ или збир."),
+                }
+            )
+    else:
+        checks.append(
+            {
+                "id": "math_vat",
+                "label": "Математика и ДДВ интегритет",
+                "status": "pass" if is_csv else "warn",
+                "detail": "Проверено по редови во Бизнис Табла." if is_csv else "Документот не содржи табеларна ДДВ пресметка.",
+            }
+        )
+
+    # Compute transparent legitimacy score (0-100)
+    score = 100
+    fail_count = 0
+    for c in checks:
+        if c["status"] == "fail":
+            fail_count += 1
+            score -= 35 if c["id"] == "org_recipient" else 25
+        elif c["status"] == "warn":
+            score -= 15 if c["id"] == "org_recipient" else 10
+    score = max(10, min(100, score))
+
+    if org_match_status == "MISMATCH" or fail_count >= 2 or score < 55:
+        legitimacy_status = "SUSPICIOUS"
+        legitimacy_label = (
+            "Погрешна организација" if org_match_status == "MISMATCH" else "Потребна итна проверка"
+        )
+    elif score < 82 or any(c["status"] in ("warn", "fail") for c in checks):
+        legitimacy_status = "WARNING"
+        legitimacy_label = "Потребна потврда"
+    else:
+        legitimacy_status = "VERIFIED"
+        legitimacy_label = "Легитимен документ"
+
+    return {
+        "score": score,
+        "orgMatchStatus": org_match_status,
+        "orgMatchLabel": org_match_label,
+        "detectedRecipient": detected_recipient,
+        "expectedOrg": org_name,
+        "legitimacyStatus": legitimacy_status,
+        "legitimacyLabel": legitimacy_label,
+        "isDuplicate": is_duplicate,
+        "checks": checks,
     }
 
 
@@ -506,7 +879,8 @@ async def upload_document(
         except Exception:
             pass
 
-    doc_id = f"doc-{int(time.time() * 1000)}"
+    doc_id = f"doc-{uuid.uuid4().hex[:10]}"
+    file_hash = hashlib.sha256(raw_bytes).hexdigest()
     size_kb = max(1, round(len(raw_bytes) / 1024))
     meta = f"{size_kb} KB · {ocr_engine}"
     summary = (
@@ -514,12 +888,80 @@ async def upload_document(
         f"(имињата на фирмите и датумите се зачувани) и индексираше {len(text_chunks)} сегменти."
     )
 
+    # Pre-check duplicates & extract structured invoice before saving so verification is attached cleanly
+    parsed: dict[str, Any] | None = None
+    audit: dict[str, Any] | None = None
+    if ext != ".csv" and extract_invoice:
+        if litellm_client.is_configured():
+            try:
+                extraction_prompt = [
+                    {
+                        "role": "system",
+                        "content": (
+                            "Извлечи структурирани податоци за фактура од текстот (личните податоци се маскирани, "
+                            "а имињата на фирмите и датумите се точни). Врати САМО валиден JSON со клучеви: "
+                            "is_invoice (bool), invoice_id (string), vendor (точно име на компанијата/издавачот), "
+                            "recipient (точно име на примачот/купувачот до кого е адресирана фактурата, или празен string), "
+                            "dept (едно од CLOUD, LOGIS, LEGAL, UTIL, OTHER), date (датум од фактурата, пр. 12.10.2026), "
+                            "net_mkd (number), vat_rate (number, пр. 18, 5, 0), expected_vat_rate (number или null), "
+                            "vat_mkd (number), total_mkd (number), review_note (кратка белешка на македонски)."
+                        ),
+                    },
+                    {"role": "user", "content": masked_text[:4500]},
+                ]
+                raw_json = await litellm_client.chat_qwen(extraction_prompt, temperature=0.1)
+                parsed = litellm_client.extract_json_object(raw_json)
+            except Exception:
+                parsed = None
+
+        fallback = _fallback_regex_invoice(masked_text, filename)
+        if not parsed:
+            parsed = fallback
+        elif parsed.get("is_invoice") and fallback:
+            if not parsed.get("vendor") or "[" in str(parsed.get("vendor")):
+                parsed["vendor"] = fallback["vendor"]
+            if not parsed.get("date") or "[" in str(parsed.get("date")):
+                parsed["date"] = fallback["date"]
+            if not parsed.get("recipient") and fallback.get("recipient"):
+                parsed["recipient"] = fallback["recipient"]
+
+        if parsed and parsed.get("is_invoice"):
+            vendor_tmp = str(parsed.get("vendor") or "Прикачен добавувач").strip()
+            dept_tmp = _infer_dept(masked_text + " " + vendor_tmp, str(parsed.get("dept") or ""))
+            net_tmp = _parse_number(parsed.get("net_mkd"))
+            vat_rate_tmp = _parse_number(parsed.get("vat_rate")) or 18.0
+            raw_exp = parsed.get("expected_vat_rate")
+            exp_rate_val = _parse_number(raw_exp) if raw_exp is not None else None
+            vat_tmp = _parse_number(parsed.get("vat_mkd"))
+            total_tmp = _parse_number(parsed.get("total_mkd"))
+            audit = _evaluate_invoice_audit(
+                net=net_tmp,
+                vat_rate=vat_rate_tmp,
+                vat=vat_tmp,
+                total=total_tmp,
+                dept=dept_tmp,
+                explicit_exp_rate=exp_rate_val if (exp_rate_val and exp_rate_val > 0) else None,
+                ai_note=str(parsed.get("review_note") or ""),
+            )
+
+    verification = _verify_document_legitimacy(
+        org_id=org_id,
+        raw_text=extracted_text,
+        masked_text=masked_text,
+        filename=filename,
+        file_hash=file_hash,
+        parsed_invoice=parsed,
+        audit=audit,
+        is_csv=(ext == ".csv"),
+    )
+    ver_json = json.dumps(verification, ensure_ascii=False)
+
     conn = db.get_conn()
     conn.execute(
         """
         INSERT INTO documents
-        (id, org_id, name, meta, doc_type, pages, confidence, summary, raw_text, masked_text, masked_entities_json, file_path, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (id, org_id, name, meta, doc_type, pages, confidence, summary, raw_text, masked_text, masked_entities_json, file_path, file_hash, verification_json, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             doc_id,
@@ -534,6 +976,8 @@ async def upload_document(
             masked_text,
             json.dumps(masked_tokens),
             str(saved_path),
+            file_hash,
+            ver_json,
             time.time(),
         ),
     )
@@ -560,101 +1004,70 @@ async def upload_document(
     created_invoices: list[str] = []
     if ext == ".csv":
         created_invoices = _import_csv_invoices(extracted_text, org_id, filename)
-    elif extract_invoice:
-        parsed: dict[str, Any] | None = None
-        if litellm_client.is_configured():
-            try:
-                extraction_prompt = [
-                    {
-                        "role": "system",
-                        "content": (
-                            "Извлечи структурирани податоци за фактура од текстот (личните податоци се маскирани, "
-                            "а имињата на фирмите и датумите се точни). Врати САМО валиден JSON со клучеви: "
-                            "is_invoice (bool), invoice_id (string), vendor (точно име на компанијата/издавачот), "
-                            "dept (едно од CLOUD, LOGIS, LEGAL, UTIL, OTHER), date (датум од фактурата, пр. 12.10.2026), "
-                            "net_mkd (number), vat_rate (number, пр. 18, 5, 0), expected_vat_rate (number или null), "
-                            "vat_mkd (number), total_mkd (number), review_note (кратка белешка на македонски)."
-                        ),
-                    },
-                    {"role": "user", "content": masked_text[:4500]},
-                ]
-                raw_json = await litellm_client.chat_qwen(extraction_prompt, temperature=0.1)
-                parsed = litellm_client.extract_json_object(raw_json)
-            except Exception:
-                parsed = None
-
-        fallback = _fallback_regex_invoice(masked_text, filename)
-        if not parsed:
-            parsed = fallback
-        elif parsed.get("is_invoice") and fallback:
-            # Guard against missing vendor/date from LLM
-            if not parsed.get("vendor") or "[" in str(parsed.get("vendor")):
-                parsed["vendor"] = fallback["vendor"]
-            if not parsed.get("date") or "[" in str(parsed.get("date")):
-                parsed["date"] = fallback["date"]
-
-        if parsed and parsed.get("is_invoice"):
-            raw_inv_id = str(parsed.get("invoice_id") or f"FAK-{int(time.time()) % 10000:04d}")
-            vendor = str(parsed.get("vendor") or "Прикачен добавувач").strip()
-            dept = _infer_dept(masked_text + " " + vendor, str(parsed.get("dept") or ""))
-            date_s = str(parsed.get("date") or datetime.now().strftime("%d.%m.%Y")).strip()
-            net = _parse_number(parsed.get("net_mkd"))
-            vat_rate = _parse_number(parsed.get("vat_rate")) or 18.0
-            raw_exp = parsed.get("expected_vat_rate")
-            exp_rate_val = _parse_number(raw_exp) if raw_exp is not None else None
-            vat = _parse_number(parsed.get("vat_mkd"))
-            total = _parse_number(parsed.get("total_mkd"))
-
-            audit = _evaluate_invoice_audit(
-                net=net,
-                vat_rate=vat_rate,
-                vat=vat,
-                total=total,
-                dept=dept,
-                explicit_exp_rate=exp_rate_val if (exp_rate_val and exp_rate_val > 0) else None,
-                ai_note=str(parsed.get("review_note") or ""),
-            )
-
+        if created_invoices:
             conn = db.get_conn()
-            inv_id = _unique_invoice_id(conn, raw_inv_id)
             conn.execute(
-                """
-                INSERT INTO invoices
-                (id, org_id, vendor, dept, dept_full, date, net, vat_rate, expected_vat_rate, vat, expected_vat, amount, revised_amount, variance, status, file, ocr_conf, review_note, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    inv_id,
-                    org_id,
-                    vendor,
-                    dept,
-                    db.DEPT_LABELS[dept],
-                    date_s,
-                    audit["net"],
-                    audit["vat_rate"],
-                    audit["expected_vat_rate"],
-                    audit["vat"],
-                    audit["expected_vat"],
-                    audit["total"],
-                    audit["revised_total"],
-                    audit["variance"],
-                    audit["status"],
-                    filename,
-                    "99.1%",
-                    audit["review_note"],
-                    time.time(),
-                ),
+                "UPDATE invoices SET verification_json = ? WHERE org_id = ? AND file = ?",
+                (ver_json, org_id, filename),
             )
             conn.commit()
             conn.close()
-            created_invoices.append(inv_id)
+    elif extract_invoice and parsed and parsed.get("is_invoice") and audit:
+        raw_inv_id = str(parsed.get("invoice_id") or f"FAK-{int(time.time()) % 10000:04d}")
+        vendor = str(parsed.get("vendor") or "Прикачен добавувач").strip()
+        dept = _infer_dept(masked_text + " " + vendor, str(parsed.get("dept") or ""))
+        date_s = str(parsed.get("date") or datetime.now().strftime("%d.%m.%Y")).strip()
+        final_status = audit["status"]
+        final_note = audit["review_note"]
+        if verification["orgMatchStatus"] == "MISMATCH":
+            final_status = "ДДВ проверка"
+            final_note = (
+                f"Внимание: {verification['orgMatchLabel']} (активна: {verification['expectedOrg']}). "
+                + final_note
+            )
+
+        conn = db.get_conn()
+        inv_id = _unique_invoice_id(conn, raw_inv_id)
+        conn.execute(
+            """
+            INSERT INTO invoices
+            (id, org_id, vendor, dept, dept_full, date, net, vat_rate, expected_vat_rate, vat, expected_vat, amount, revised_amount, variance, status, file, ocr_conf, review_note, verification_json, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                inv_id,
+                org_id,
+                vendor,
+                dept,
+                db.DEPT_LABELS[dept],
+                date_s,
+                audit["net"],
+                audit["vat_rate"],
+                audit["expected_vat_rate"],
+                audit["vat"],
+                audit["expected_vat"],
+                audit["total"],
+                audit["revised_total"],
+                audit["variance"],
+                final_status,
+                filename,
+                "99.1%",
+                final_note,
+                ver_json,
+                time.time(),
+            ),
+        )
+        conn.commit()
+        conn.close()
+        created_invoices.append(inv_id)
 
     extra_msg = f"; додадени {len(created_invoices)} фактури во Бизнис Табла" if created_invoices else ""
+    ver_log = f"; Верификација: {verification['orgMatchLabel']} ({verification['score']}/100)"
     db.add_audit_log(
         org_id=org_id,
         actor=actor,
         extension="Ревизија",
-        action=f"Прикачен документ {filename} ({ocr_engine}); маскирани {len(masked_tokens)} PII податоци{extra_msg}",
+        action=f"Прикачен документ {filename} ({ocr_engine}); маскирани {len(masked_tokens)} PII податоци{extra_msg}{ver_log}",
         masked_count=len(masked_tokens),
     )
 
@@ -666,8 +1079,17 @@ async def upload_document(
         "maskedCount": len(masked_tokens),
         "createdInvoiceId": created_invoices[0] if created_invoices else None,
         "createdInvoicesCount": len(created_invoices),
+        "verification": verification,
         "state": state,
     }
+
+
+@app.post("/api/documents/{doc_id}/confirm-verification")
+def confirm_document_verification_route(doc_id: str, body: ApproveRequest) -> dict[str, Any]:
+    ok = db.confirm_document_verification(doc_id, body.org_id, body.actor)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Документот не е пронајден.")
+    return {"ok": True, "state": db.serialize_workspace_state(body.org_id)}
 
 
 @app.get("/api/documents/{doc_id}/anonymised")

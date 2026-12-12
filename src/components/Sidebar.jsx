@@ -370,20 +370,35 @@ export default function Sidebar({
             </button>
           ) : (
             <div className="file-list">
-              {files.map((file) => (
-                <button
-                  key={file.id}
-                  className="file-item"
-                  onClick={() => onInspectFile(file)}
-                  title="Прегледај OCR текст и маскирани PII податоци"
-                >
-                  <FileIcon type={file.type} />
-                  <div style={{ minWidth: 0 }}>
-                    <div className="file-name">{file.name}</div>
-                    <div className="file-meta">{file.meta}</div>
-                  </div>
-                </button>
-              ))}
+              {files.map((file) => {
+                const ver = file.verification;
+                const isBad = ver && (ver.orgMatchStatus === 'MISMATCH' || ver.legitimacyStatus === 'SUSPICIOUS');
+                const isOk = ver && ver.orgMatchStatus === 'MATCH' && ver.legitimacyStatus === 'VERIFIED';
+                return (
+                  <button
+                    key={file.id}
+                    className="file-item"
+                    onClick={() => onInspectFile(file)}
+                    title="Прегледај OCR текст, верификација на примач и маскирани PII податоци"
+                  >
+                    <FileIcon type={file.type} />
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div className="file-name">{file.name}</div>
+                      <div className="file-meta" style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                        <span>{file.meta}</span>
+                        {ver && (
+                          <span
+                            className={`pill ${isBad ? 'pill-error' : isOk ? 'pill-emerald' : 'pill-amber'}`}
+                            style={{ fontSize: '9.5px', padding: '0 5px', lineHeight: '14px' }}
+                          >
+                            {isBad ? 'Друг примач' : isOk ? `Легитимен ${ver.score}%` : `Проверка ${ver.score}%`}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
             </div>
           )}
         </div>

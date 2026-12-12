@@ -9,6 +9,8 @@ import {
   Download,
   Trash2,
   AlertTriangle,
+  XCircle,
+  BadgeCheck,
 } from 'lucide-react';
 import { formatMkd, DEPT_LABELS, pluralMk } from '../data/config';
 
@@ -76,7 +78,86 @@ export function NotAddedExtensionView({ extension, org, onEnable }) {
   );
 }
 
-export function OcrScanModal({ invoice, onClose, onApproveRevision, onDeleteInvoice }) {
+function VerificationSummaryPanel({ verification, activeOrgName, onConfirm }) {
+  if (!verification) return null;
+  const isSuspicious = verification.legitimacyStatus === 'SUSPICIOUS' || verification.orgMatchStatus === 'MISMATCH';
+  const isVerified = verification.legitimacyStatus === 'VERIFIED' && verification.orgMatchStatus === 'MATCH';
+  const statusPillClass = isSuspicious ? 'pill-error' : isVerified ? 'pill-emerald' : 'pill-amber';
+  const orgPillClass =
+    verification.orgMatchStatus === 'MISMATCH'
+      ? 'pill-error'
+      : verification.orgMatchStatus === 'MATCH'
+        ? 'pill-emerald'
+        : 'pill-amber';
+
+  return (
+    <div className={`verification-panel ${isSuspicious ? 'is-suspicious' : ''}`}>
+      <div className="verification-panel-head">
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+          <BadgeCheck
+            size={15}
+            style={{ color: isSuspicious ? 'var(--error)' : isVerified ? 'var(--emerald)' : 'var(--amber)' }}
+          />
+          <span className="display" style={{ fontSize: '13px', fontWeight: 600 }}>
+            Верификација на примач и легитимност
+          </span>
+          <span className={`pill ${statusPillClass}`} style={{ fontSize: '10.5px' }}>
+            {verification.legitimacyLabel} · {verification.score}/100
+          </span>
+        </div>
+        <span className={`pill ${orgPillClass}`} style={{ fontSize: '10.5px' }}>
+          {verification.orgMatchLabel}
+        </span>
+      </div>
+
+      {verification.detectedRecipient && (
+        <div style={{ fontSize: '11.5px', color: 'var(--on-surface-variant)' }}>
+          Детектиран примач: <strong>{verification.detectedRecipient}</strong> · Работен простор:{' '}
+          <strong>{verification.expectedOrg || activeOrgName}</strong>
+        </div>
+      )}
+
+      {Array.isArray(verification.checks) && verification.checks.length > 0 && (
+        <div className="verification-checks">
+          {verification.checks.map((chk) => (
+            <div key={chk.id} className="verification-check-row">
+              {chk.status === 'pass' ? (
+                <CheckCircle2 size={13} style={{ color: 'var(--emerald)', flexShrink: 0, marginTop: '2px' }} />
+              ) : chk.status === 'fail' ? (
+                <XCircle size={13} style={{ color: 'var(--error)', flexShrink: 0, marginTop: '2px' }} />
+              ) : (
+                <AlertTriangle size={13} style={{ color: 'var(--amber)', flexShrink: 0, marginTop: '2px' }} />
+              )}
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--on-surface)' }}>{chk.label}</div>
+                <div style={{ fontSize: '11px', color: 'var(--on-surface-variant)', lineHeight: '15px' }}>
+                  {chk.detail}
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {verification.confirmedBy && (
+        <div className="mono" style={{ fontSize: '10.5px', color: 'var(--emerald)' }}>
+          Потврдено од {verification.confirmedBy} ({verification.confirmedAt})
+        </div>
+      )}
+
+      {!isVerified && onConfirm && (
+        <div style={{ display: 'flex', justifyContent: 'flex-end', paddingTop: '2px' }}>
+          <button type="button" className="btn btn-sm btn-emerald" onClick={onConfirm}>
+            <CheckCircle2 size={12} />
+            <span>Потврди дека припаѓа на „{activeOrgName || verification.expectedOrg}“</span>
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function OcrScanModal({ invoice, activeOrg, onClose, onApproveRevision, onDeleteInvoice }) {
   if (!invoice) return null;
   const isFlag = invoice.status !== 'Потврдено';
 
@@ -158,6 +239,11 @@ export function OcrScanModal({ invoice, onClose, onApproveRevision, onDeleteInvo
             </div>
             <div style={{ color: 'var(--on-surface-variant)' }}>{invoice.reviewNote}</div>
           </div>
+
+          <VerificationSummaryPanel
+            verification={invoice.verification}
+            activeOrgName={activeOrg?.name}
+          />
         </div>
 
         <div className="modal-footer">
@@ -197,7 +283,7 @@ export function OcrScanModal({ invoice, onClose, onApproveRevision, onDeleteInvo
   );
 }
 
-export function FileInspectModal({ file, onClose, onDeleteDocument }) {
+export function FileInspectModal({ file, activeOrg, onClose, onDeleteDocument, onConfirmVerification }) {
   if (!file) return null;
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -218,6 +304,11 @@ export function FileInspectModal({ file, onClose, onDeleteDocument }) {
         </div>
 
         <div className="modal-body">
+          <VerificationSummaryPanel
+            verification={file.verification}
+            activeOrgName={activeOrg?.name}
+            onConfirm={onConfirmVerification ? () => onConfirmVerification(file.id) : null}
+          />
           <p style={{ margin: 0, fontSize: '13px', color: 'var(--on-surface-variant)' }}>{file.summary}</p>
           {file.maskedEntities && file.maskedEntities.length > 0 && (
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>

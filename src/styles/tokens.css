@@ -99,6 +99,11 @@
   --on-amber-container: #FDE68A;
   --amber-border: rgba(245, 158, 11, 0.28);
 
+  --error: #F87171;
+  --on-error: #1C1917;
+  --error-container: rgba(239, 68, 68, 0.16);
+  --on-error-container: #FECACA;
+
   --background: #111317;
   --on-background: #F1F5F9;
   --surface: #111317;

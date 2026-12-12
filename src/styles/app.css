@@ -363,6 +363,57 @@
   border: 1px solid var(--amber-border);
 }
 
+.pill-error {
+  background: var(--error-container);
+  color: var(--on-error-container);
+  border: 1px solid rgba(186, 26, 26, 0.28);
+}
+
+.verification-panel {
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--radius-md);
+  background: var(--surface-low);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.verification-panel.is-suspicious {
+  border-color: rgba(186, 26, 26, 0.42);
+  background: var(--error-container);
+}
+
+.verification-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.verification-checks {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 12px;
+}
+
+.verification-check-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 7px 9px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-lowest);
+  border: 1px solid var(--outline-variant);
+}
+
+@media (max-width: 640px) {
+  .verification-checks {
+    grid-template-columns: 1fr;
+  }
+}
+
 .shield-pill {
   display: inline-flex;
   align-items: center;

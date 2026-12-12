@@ -307,6 +307,24 @@ export default function App() {
     }
   };
 
+  const handleConfirmDocVerification = async (docId) => {
+    try {
+      const res = await fetch(`/api/documents/${encodeURIComponent(docId)}/confirm-verification`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ org_id: activeOrg.id, actor: activeMember.name }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      applyServerState(data.state);
+      const updated = (data.state?.documents || []).find((d) => d.id === docId);
+      if (updated) setInspectFile(updated);
+      showToast(`Потврдена припадност кон „${activeOrg.name}“`);
+    } catch (err) {
+      showToast(`Грешка при потврда: ${err.message}`);
+    }
+  };
+
   const handleApproveRevision = async (invoiceId) => {
     try {
       const res = await fetch(`/api/invoices/${encodeURIComponent(invoiceId)}/approve`, {
@@ -389,6 +407,8 @@ export default function App() {
     let okCount = 0;
     let totalInvs = 0;
     try {
+      let flaggedDocId = null;
+      let mismatchNote = '';
       for (const file of list) {
         if (file.size > 12 * 1024 * 1024) {
           showToast(`Датотеката ${file.name} надминува 12 MB.`);
@@ -408,14 +428,27 @@ export default function App() {
         applyServerState(data.state);
         okCount += 1;
         totalInvs += data.createdInvoicesCount || 0;
+        const ver = data.verification;
+        if (ver && (ver.orgMatchStatus === 'MISMATCH' || ver.legitimacyStatus === 'SUSPICIOUS')) {
+          flaggedDocId = data.documentId;
+          mismatchNote = ver.orgMatchLabel || ver.legitimacyLabel;
+          const uploadedDoc = (data.state?.documents || []).find((d) => d.id === data.documentId);
+          if (uploadedDoc && list.length === 1) {
+            setInspectFile(uploadedDoc);
+          }
+        }
       }
       if (okCount > 0) {
         const extra = totalInvs > 0 ? ` · Додадени ${totalInvs} фактури во Бизнис Табла` : '';
-        showToast(
-          okCount === 1
-            ? `Зачувано ${list[0].name}${extra}`
-            : `Зачувани ${okCount} датотеки${extra}`
-        );
+        if (flaggedDocId && mismatchNote) {
+          showToast(`Внимание (${mismatchNote}) — проверете ја верификацијата${extra}`);
+        } else {
+          showToast(
+            okCount === 1
+              ? `Зачувано и верификувано ${list[0].name}${extra}`
+              : `Зачувани ${okCount} датотеки${extra}`
+          );
+        }
       }
     } catch (err) {
       showToast(`Неуспешно прикачување: ${err.message}`);
@@ -843,14 +876,17 @@ export default function App() {
 
       <OcrScanModal
         invoice={ocrModalInvoice}
+        activeOrg={activeOrg}
         onClose={() => setOcrModalInvoice(null)}
         onApproveRevision={handleApproveRevision}
         onDeleteInvoice={requestDeleteInvoice}
       />
       <FileInspectModal
         file={inspectFile}
+        activeOrg={activeOrg}
         onClose={() => setInspectFile(null)}
         onDeleteDocument={requestDeleteDocument}
+        onConfirmVerification={handleConfirmDocVerification}
       />
       {piiModalOpen && <PiiAuditModal logs={auditLogs} onClose={() => setPiiModalOpen(false)} />}
       {createOrgOpen && <CreateOrgModal onCreate={handleCreateOrg} onClose={() => setCreateOrgOpen(false)} />}
