@@ -23,6 +23,7 @@ import {
 import { formatMkd, DEPT_LABELS, pluralMk } from '../data/config';
 import { SpendTimelineChart, CategoryBarsChart } from './Charts';
 import MarkdownMessage from './MarkdownMessage';
+import TaniaLogoMark from './TaniaLogo';
 
 const SQL_COL_LABELS = {
   id: 'Фактура',
@@ -94,8 +95,41 @@ export default function AuditView({
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedInvoiceId, setSelectedInvoiceId] = useState(null);
   const [mobileTab, setMobileTab] = useState('chat');
+  const [chatSplitPct, setChatSplitPct] = useState(() => {
+    const saved = Number(localStorage.getItem('tania_audit_split_pct'));
+    return saved >= 28 && saved <= 70 ? saved : 44;
+  });
+  const [isDraggingSplit, setIsDraggingSplit] = useState(false);
+  const splitContainerRef = useRef(null);
   const fileInputRef = useRef(null);
   const chatEndRef = useRef(null);
+
+  useEffect(() => {
+    localStorage.setItem('tania_audit_split_pct', String(Math.round(chatSplitPct)));
+  }, [chatSplitPct]);
+
+  useEffect(() => {
+    if (!isDraggingSplit) return undefined;
+    const onMove = (e) => {
+      const container = splitContainerRef.current;
+      if (!container) return;
+      const rect = container.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const pct = ((e.clientX - rect.left) / rect.width) * 100;
+      setChatSplitPct(Math.max(28, Math.min(70, pct)));
+    };
+    const onUp = () => setIsDraggingSplit(false);
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    return () => {
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+  }, [isDraggingSplit]);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -239,9 +273,12 @@ export default function AuditView({
         )}
       </div>
 
-      <div className="split-workspace audit-split-workspace">
+      <div ref={splitContainerRef} className={`split-workspace audit-split-workspace ${isDraggingSplit ? 'is-resizing' : ''}`}>
         {/* Централен панел: Тековен Qwen4 разговор */}
-        <section className={`audit-center ${mobileTab !== 'chat' ? 'audit-pane-hidden-mobile' : ''}`}>
+        <section
+          className={`audit-center ${mobileTab !== 'chat' ? 'audit-pane-hidden-mobile' : ''}`}
+          style={{ '--audit-chat-basis': `${chatSplitPct}%` }}
+        >
           <header className="topbar desktop-only-topbar" style={{ padding: '0 18px' }}>
             <div className="topbar-left">
               <span className="topbar-title">{activeThread?.title || 'Нова ставка'}</span>
@@ -269,7 +306,7 @@ export default function AuditView({
                 style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginTop: '8px' }}
               >
                 <div className="ai-turn-header">
-                  <span className="brand-mark brand-mark-sm">T</span>
+                  <TaniaLogoMark size={22} />
                   <span className="ai-turn-name">Tania · Ревизија</span>
                   <span className="pill pill-emerald" style={{ fontSize: '10.5px' }}>
                     {backendLive ? 'qwen4-13 Подготвено' : 'Локално'}
@@ -307,7 +344,7 @@ export default function AuditView({
                 return (
                   <div key={msg.id} className="ai-turn">
                     <div className="ai-turn-header">
-                      <span className="brand-mark brand-mark-sm">T</span>
+                      <TaniaLogoMark size={22} />
                       <span className="ai-turn-name">Tania</span>
                       <span className="ai-turn-sub">Ревизија · qwen4-13</span>
                       {msg.maskedCount > 0 && (
@@ -376,7 +413,7 @@ export default function AuditView({
             {sendingChat && (
               <div className="ai-turn">
                 <div className="ai-turn-header">
-                  <span className="brand-mark brand-mark-sm">T</span>
+                  <TaniaLogoMark size={22} />
                   <span className="ai-turn-name">Tania</span>
                   <span className="pill pill-emerald" style={{ fontSize: '10.5px' }}>
                     <Loader2 size={11} className="spin" />
@@ -428,6 +465,21 @@ export default function AuditView({
             </div>
           </form>
         </section>
+
+        {/* Повлекувач за промена на големина меѓу Разговор и Бизнис Табла */}
+        <div
+          className={`split-resizer ${isDraggingSplit ? 'dragging' : ''}`}
+          onMouseDown={(e) => {
+            e.preventDefault();
+            setIsDraggingSplit(true);
+          }}
+          onDoubleClick={() => setChatSplitPct(44)}
+          role="separator"
+          aria-orientation="vertical"
+          title="Повлечи за промена на ширина (двоен клик за стандардно)"
+        >
+          <span className="split-resizer-grip" />
+        </div>
 
         {/* Десен панел: Чиста Бизнис Табла */}
         <section className={`audit-right ${mobileTab !== 'ledger' ? 'audit-pane-hidden-mobile' : ''}`}>

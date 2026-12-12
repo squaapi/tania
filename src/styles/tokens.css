@@ -48,6 +48,13 @@
   --outline: #64748B;
   --outline-variant: #E2E5EA;
 
+  /* Brand logo tokens */
+  --logo-ink: #1E0A26;
+  --logo-surface: #FFFFFF;
+  --logo-border: #E2E5EA;
+  --accent-magenta: #EC007E;
+  --accent-violet: #6D28D9;
+
   /* Theme-aware chart category colors */
   --cat-cloud: #0F172A;
   --cat-logis: #2563EB;
@@ -77,6 +84,7 @@
 }
 
 [data-theme='dark'] {
+  color-scheme: dark;
   --primary: #F1F5F9;
   --on-primary: #0F172A;
   --primary-container: #1E293B;
@@ -120,6 +128,13 @@
   --outline: #94A3B8;
   --outline-variant: #2E3440;
 
+  /* Brand logo tokens (dark mode) */
+  --logo-ink: #F8FAFC;
+  --logo-surface: #1D2128;
+  --logo-border: #2E3440;
+  --accent-magenta: #F43F97;
+  --accent-violet: #8B5CF6;
+
   /* Theme-aware chart category colors (lifted for dark surfaces) */
   --cat-cloud: #E2E8F0;
   --cat-logis: #60A5FA;
@@ -157,9 +172,44 @@ body,
 
 button,
 input,
-textarea {
+textarea,
+select {
   font-family: inherit;
   color: inherit;
+}
+
+select,
+select option {
+  background-color: var(--surface-lowest);
+  color: var(--on-surface);
+}
+
+/* Swiss Minimalist Scrollbars matching DESIGN.md (Firefox/LibreWolf + WebKit/Safari/Chrome) */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--surface-highest) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: var(--surface-highest);
+  border-radius: 9999px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--outline);
+}
+
+*::-webkit-scrollbar-corner {
+  background: transparent;
 }
 
 input[type='checkbox'] {

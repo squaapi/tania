@@ -18,8 +18,12 @@ import {
   Trash2,
   Settings,
   Download,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Home,
 } from 'lucide-react';
 import { EXTENSIONS_META } from '../data/config';
+import TaniaLogoMark from './TaniaLogo';
 
 const EXT_ICONS = {
   dashboard: LayoutGrid,
@@ -36,6 +40,9 @@ function FileIcon({ type }) {
 
 export default function Sidebar({
   className = '',
+  collapsed = false,
+  onToggleCollapse,
+  onGoHome,
   orgs,
   activeOrg,
   onSelectOrg,
@@ -78,7 +85,7 @@ export default function Sidebar({
   };
 
   return (
-    <aside className={`sidebar ${className}`.trim()}>
+    <aside className={`sidebar ${collapsed ? 'collapsed' : ''} ${className}`.trim()}>
       <input
         ref={fileInputRef}
         type="file"
@@ -88,26 +95,44 @@ export default function Sidebar({
         onChange={handleFileChange}
       />
 
-      {/* Избор на организација */}
-      <div style={{ position: 'relative' }}>
+      {/* Избор на организација + копче за собирање на менито */}
+      <div className="sidebar-brand-row" style={{ position: 'relative' }}>
         <button
           className="org-switcher-btn"
           onClick={() => {
+            if (collapsed && onToggleCollapse) {
+              onToggleCollapse();
+              return;
+            }
             setOrgMenuOpen((o) => !o);
             setMemberMenuOpen(false);
             setConfirmDeleteOrgId(null);
           }}
-          title="Промени, креирај или избриши организација"
+          title={collapsed ? `Прошири мени (${activeOrg.name})` : 'Промени, креирај или избриши организација'}
         >
-          <span className="brand-mark">T</span>
-          <div className="org-meta">
-            <div className="org-title">Tania</div>
-            <div className="org-subtitle">{activeOrg.name}</div>
-          </div>
-          <ChevronsUpDown size={14} style={{ color: 'var(--outline)', flexShrink: 0 }} />
+          <TaniaLogoMark size={28} />
+          {!collapsed && (
+            <>
+              <div className="org-meta">
+                <div className="org-title">Tania</div>
+                <div className="org-subtitle">{activeOrg.name}</div>
+              </div>
+              <ChevronsUpDown size={14} style={{ color: 'var(--outline)', flexShrink: 0 }} />
+            </>
+          )}
         </button>
 
-        {orgMenuOpen && (
+        {onToggleCollapse && !collapsed && (
+          <button
+            className="icon-btn sidebar-collapse-btn"
+            onClick={onToggleCollapse}
+            title="Собери странично мени"
+          >
+            <PanelLeftClose size={14} />
+          </button>
+        )}
+
+        {orgMenuOpen && !collapsed && (
           <div className="popover" style={{ top: '58px' }}>
             <div
               style={{
@@ -193,17 +218,42 @@ export default function Sidebar({
                 <Plus size={13} /> Нова организација…
               </span>
             </button>
+            {onGoHome && (
+              <button
+                className="popover-item"
+                onClick={() => {
+                  setOrgMenuOpen(false);
+                  onGoHome();
+                }}
+                style={{ fontWeight: 500, color: 'var(--on-surface-variant)' }}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                  <Home size={13} /> Почетна страница
+                </span>
+              </button>
+            )}
           </div>
         )}
       </div>
 
       {/* Екстензии и датотеки */}
       <div className="sidebar-scroll">
+        {collapsed && onToggleCollapse && (
+          <button
+            className="nav-item collapsed-nav-item"
+            onClick={onToggleCollapse}
+            title="Прошири странично мени"
+          >
+            <PanelLeftOpen size={15} />
+          </button>
+        )}
         <div>
-          <div className="sidebar-section-header">
-            <span>Екстензии</span>
-            <span className="mono">{enabledCount}/4</span>
-          </div>
+          {!collapsed && (
+            <div className="sidebar-section-header">
+              <span>Екстензии</span>
+              <span className="mono">{enabledCount}/4</span>
+            </div>
+          )}
           <nav className="nav-list">
             {EXTENSIONS_META.map((ext) => {
               const Icon = EXT_ICONS[ext.id];
@@ -212,24 +262,29 @@ export default function Sidebar({
               return (
                 <div key={ext.id} style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
                   <button
-                    className={`nav-item ${isActive ? 'active' : ''} ${!isEnabled ? 'disabled-ext' : ''}`}
+                    className={`nav-item ${collapsed ? 'collapsed-nav-item' : ''} ${isActive ? 'active' : ''} ${!isEnabled ? 'disabled-ext' : ''}`}
                     onClick={() => onSelectExt(ext.id)}
+                    title={ext.label}
                   >
                     <Icon size={15} style={{ flexShrink: 0 }} />
-                    <span className="nav-item-label">{ext.label}</span>
-                    {!isEnabled ? (
-                      <span className="pill pill-neutral" style={{ fontSize: '10px', padding: '1px 6px' }}>
-                        {ext.id === 'customer-care' ? 'Фаза 2' : 'Додај'}
-                      </span>
-                    ) : ext.id === 'transcribe' ? (
-                      <span className="pill pill-emerald" style={{ fontSize: '10px', padding: '1px 6px' }}>
-                        Активно
-                      </span>
-                    ) : null}
+                    {!collapsed && (
+                      <>
+                        <span className="nav-item-label">{ext.label}</span>
+                        {!isEnabled ? (
+                          <span className="pill pill-neutral" style={{ fontSize: '10px', padding: '1px 6px' }}>
+                            {ext.id === 'customer-care' ? 'Фаза 2' : 'Додај'}
+                          </span>
+                        ) : ext.id === 'transcribe' ? (
+                          <span className="pill pill-emerald" style={{ fontSize: '10px', padding: '1px 6px' }}>
+                            Активно
+                          </span>
+                        ) : null}
+                      </>
+                    )}
                   </button>
 
                   {/* Под-табови за секој Qwen4 разговор под Ревизија + Нова ставка */}
-                  {ext.id === 'audit' && isEnabled && (
+                  {!collapsed && ext.id === 'audit' && isEnabled && (
                     <div
                       style={{
                         marginLeft: '16px',
@@ -359,6 +414,18 @@ export default function Sidebar({
 
         <div className="sidebar-divider" />
 
+        {collapsed ? (
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '6px' }}>
+            <button
+              className="nav-item collapsed-nav-item"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={uploadingFile}
+              title={`Прикачи датотека (${files.length} споделени)`}
+            >
+              {uploadingFile ? <Loader2 size={15} className="spin" /> : <FolderPlus size={15} />}
+            </button>
+          </div>
+        ) : (
         <div>
           <div className="sidebar-section-header">
             <span>Споделени датотеки</span>
@@ -451,35 +518,44 @@ export default function Sidebar({
             </div>
           )}
         </div>
+        )}
       </div>
 
       {/* Корисник и тема */}
-      <div className="sidebar-footer" style={{ position: 'relative' }}>
+      <div className={`sidebar-footer ${collapsed ? 'collapsed-footer' : ''}`} style={{ position: 'relative' }}>
         <button
           className="user-btn"
           onClick={() => {
+            if (collapsed) {
+              onOpenUserSettings?.();
+              return;
+            }
             setMemberMenuOpen((m) => !m);
             setOrgMenuOpen(false);
           }}
-          title="Промени, додај или избриши член на тимот"
+          title={collapsed ? `${activeMember.name} · Поставки` : 'Промени, додај или избриши член на тимот'}
         >
           <span className="avatar-circle">{activeMember.initials}</span>
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div className="user-name">{activeMember.name}</div>
-            <div
-              className="mono"
-              style={{
-                fontSize: '9.5px',
-                color: backendLive ? 'var(--emerald)' : 'var(--outline)',
-                whiteSpace: 'nowrap',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-              }}
-            >
-              {backendLive ? 'VEZILKA · qwen4-13' : 'Сервер недостапен'}
-            </div>
-          </div>
-          <span className="user-region">{activeMember.region}</span>
+          {!collapsed && (
+            <>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div className="user-name">{activeMember.name}</div>
+                <div
+                  className="mono"
+                  style={{
+                    fontSize: '9.5px',
+                    color: backendLive ? 'var(--emerald)' : 'var(--outline)',
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                  }}
+                >
+                  {backendLive ? 'VEZILKA · qwen4-13' : 'Сервер недостапен'}
+                </div>
+              </div>
+              <span className="user-region">{activeMember.region}</span>
+            </>
+          )}
         </button>
 
         <button

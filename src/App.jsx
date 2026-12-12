@@ -14,6 +14,7 @@ import {
   Menu,
   Settings,
   Plus,
+  Home,
 } from 'lucide-react';
 import { EXTENSIONS_META, formatMkd } from './data/config';
 import Sidebar from './components/Sidebar';
@@ -21,6 +22,8 @@ import DashboardView from './components/DashboardView';
 import AuditView from './components/AuditView';
 import TranscribeView from './components/TranscribeView';
 import ContextMenu from './components/ContextMenu';
+import LandingPage from './components/LandingPage';
+import TaniaLogoMark from './components/TaniaLogo';
 import {
   NotAddedExtensionView,
   OcrScanModal,
@@ -63,6 +66,12 @@ const FALLBACK_MEMBER = {
 };
 
 export default function App() {
+  const [showLanding, setShowLanding] = useState(
+    () => sessionStorage.getItem('tania_in_workspace') !== '1' && window.location.hash !== '#app'
+  );
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(
+    () => localStorage.getItem('tania_sidebar_collapsed') === '1'
+  );
   const [theme, setTheme] = useState(() => localStorage.getItem('tania_theme') || 'light');
   const [backendLive, setBackendLive] = useState(false);
 
@@ -105,6 +114,20 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem('tania_auto_normalize', String(autoNormalizeAudio));
   }, [autoNormalizeAudio]);
+
+  useEffect(() => {
+    localStorage.setItem('tania_sidebar_collapsed', sidebarCollapsed ? '1' : '0');
+  }, [sidebarCollapsed]);
+
+  const enterWorkspace = () => {
+    sessionStorage.setItem('tania_in_workspace', '1');
+    setShowLanding(false);
+  };
+
+  const openLanding = () => {
+    sessionStorage.removeItem('tania_in_workspace');
+    setShowLanding(true);
+  };
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -360,6 +383,7 @@ export default function App() {
       },
       { divider: true },
       { label: 'PII Заштита дневник', icon: ShieldCheck, onClick: () => setPiiModalOpen(true) },
+      { label: 'Почетна страница', icon: Home, onClick: openLanding },
     ]);
   };
 
@@ -733,6 +757,10 @@ export default function App() {
   ];
 
   const renderSidebarProps = (closeOnAction = false) => ({
+    onGoHome: () => {
+      openLanding();
+      if (closeOnAction) setMobileMenuOpen(false);
+    },
     orgs,
     activeOrg,
     onSelectOrg: (id) => {
@@ -805,10 +833,25 @@ export default function App() {
     backendLive,
   });
 
+  if (showLanding) {
+    return (
+      <LandingPage
+        onEnterWorkspace={enterWorkspace}
+        theme={theme}
+        onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
+      />
+    );
+  }
+
   return (
     <div className="app-shell" onContextMenu={handleGlobalContextMenu}>
-      {/* Desktop Sidebar */}
-      <Sidebar className="desktop-sidebar" {...renderSidebarProps(false)} />
+      {/* Desktop Collapsible Sidebar */}
+      <Sidebar
+        className="desktop-sidebar"
+        collapsed={sidebarCollapsed}
+        onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
+        {...renderSidebarProps(false)}
+      />
 
       {/* Mobile Sticky Frosted Top Bar */}
       <header className="mobile-topbar">
@@ -818,7 +861,7 @@ export default function App() {
           title="Отвори мени, организации и споделени датотеки"
         >
           <Menu size={17} style={{ color: 'var(--on-surface-variant)', flexShrink: 0 }} />
-          <span className="brand-mark">T</span>
+          <TaniaLogoMark size={28} />
           <div className="mobile-brand-text">
             <div className="mobile-brand-title-row">
               <span>Tania</span>

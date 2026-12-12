@@ -665,8 +665,14 @@ export function UserSettingsModal({
             <label style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '12px', fontWeight: 500 }}>
               Регион
               <select
-                className="composer-box"
-                style={{ width: '100%', padding: '9px 10px', cursor: 'pointer' }}
+                className="composer-box region-select"
+                style={{
+                  width: '100%',
+                  padding: '9px 10px',
+                  cursor: 'pointer',
+                  color: 'var(--on-surface)',
+                  background: 'var(--surface-lowest)',
+                }}
                 value={region}
                 onChange={(e) => setRegion(e.target.value)}
               >
