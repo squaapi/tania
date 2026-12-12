@@ -1580,6 +1580,88 @@ def delete_recording_route(rec_id: str, org_id: str = "glavna-organizacija", act
     return {"ok": True, "state": db.serialize_workspace_state(org_id)}
 
 
+class CreateTaskRequest(BaseModel):
+    org_id: str = "glavna-organizacija"
+    title: str
+    notes: str = ""
+    assignee: str = "Администратор"
+    priority: str = "Среден"
+    due_date: str = ""
+    source_type: str = "Рачно"
+    source_ref: str = ""
+
+
+class UpdateTaskRequest(BaseModel):
+    org_id: str = "glavna-organizacija"
+    title: str | None = None
+    status: str | None = None
+    priority: str | None = None
+    assignee: str | None = None
+    due_date: str | None = None
+
+
+@app.post("/api/tasks")
+def create_task_route(req: CreateTaskRequest) -> dict[str, Any]:
+    try:
+        task = db.create_task(
+            org_id=req.org_id,
+            title=req.title,
+            notes=req.notes,
+            assignee=req.assignee,
+            priority=req.priority,
+            due_date=req.due_date,
+            source_type=req.source_type,
+            source_ref=req.source_ref,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    db.add_audit_log(
+        org_id=req.org_id,
+        actor=req.assignee,
+        extension="Задачи",
+        action=f"Креирана задача: {task['title']} ({task['priority']})",
+    )
+    return {"ok": True, "task": task, "state": db.serialize_workspace_state(req.org_id)}
+
+
+@app.patch("/api/tasks/{task_id}")
+def update_task_route(task_id: str, req: UpdateTaskRequest) -> dict[str, Any]:
+    ok = db.update_task(
+        task_id=task_id,
+        org_id=req.org_id,
+        status=req.status,
+        priority=req.priority,
+        assignee=req.assignee,
+        due_date=req.due_date,
+        title=req.title,
+    )
+    if not ok:
+        raise HTTPException(status_code=404, detail="Задачата не е пронајдена.")
+    return {"ok": True, "state": db.serialize_workspace_state(req.org_id)}
+
+
+@app.delete("/api/tasks/{task_id}")
+def delete_task_route(task_id: str, org_id: str = "glavna-organizacija", actor: str = "Администратор") -> dict[str, Any]:
+    deleted = db.delete_task(task_id, org_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Задачата не е пронајдена.")
+    db.add_audit_log(org_id=org_id, actor=actor, extension="Задачи", action=f"Избришана задача: {deleted}")
+    return {"ok": True, "state": db.serialize_workspace_state(org_id)}
+
+
+@app.post("/api/tasks/sync-flags")
+def sync_flags_to_tasks_route(body: ApproveRequest) -> dict[str, Any]:
+    added = db.sync_flagged_invoices_to_tasks(body.org_id, body.actor)
+    if added > 0:
+        db.add_audit_log(
+            org_id=body.org_id,
+            actor=body.actor,
+            extension="Задачи",
+            action=f"Увезени {added} ДДВ ознаки од Ревизија како задачи",
+        )
+    return {"ok": True, "addedCount": added, "state": db.serialize_workspace_state(body.org_id)}
+
+
 @app.post("/api/transcribe/{rec_id}/actions/{action_id}/toggle")
 def toggle_task_route(rec_id: str, action_id: str, org_id: str = "glavna-organizacija") -> dict[str, Any]:
     ok = db.toggle_recording_action(rec_id, action_id, org_id)

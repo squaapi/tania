@@ -3,7 +3,7 @@ import {
   CheckCircle2,
   LayoutGrid,
   FileCheck2,
-  MessageSquare,
+  CheckSquare,
   Mic,
   ShieldCheck,
   Download,
@@ -21,6 +21,7 @@ import Sidebar from './components/Sidebar';
 import DashboardView from './components/DashboardView';
 import AuditView from './components/AuditView';
 import TranscribeView from './components/TranscribeView';
+import TasksView from './components/TasksView';
 import ContextMenu from './components/ContextMenu';
 import LandingPage from './components/LandingPage';
 import TaniaLogoMark from './components/TaniaLogo';
@@ -52,7 +53,7 @@ const FALLBACK_ORG = {
   name: 'Моја Организација',
   subtitle: 'Работен простор · Скопје',
   region: 'МК-СКП',
-  enabledExtensions: ['dashboard', 'audit'],
+  enabledExtensions: ['dashboard', 'audit', 'transcribe', 'tasks'],
   widgetConnected: false,
   siteDomain: '',
 };
@@ -89,6 +90,8 @@ export default function App() {
   const [chatByThread, setChatByThread] = useState({});
   const [recordings, setRecordings] = useState([]);
   const [selectedRecId, setSelectedRecId] = useState(null);
+  const [tasks, setTasks] = useState([]);
+  const [syncedTasks, setSyncedTasks] = useState([]);
   const [auditLogs, setAuditLogs] = useState([]);
 
   const [sendingChat, setSendingChat] = useState(false);
@@ -185,6 +188,8 @@ export default function App() {
         setSelectedRecId(null);
       }
     }
+    if (Array.isArray(state.tasks)) setTasks(state.tasks);
+    if (Array.isArray(state.syncedTasks)) setSyncedTasks(state.syncedTasks);
     if (state.metrics) setMetrics(state.metrics);
   };
 
@@ -321,6 +326,72 @@ export default function App() {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       applyServerState(data.state);
+    } catch (err) {
+      showToast(`Грешка: ${err.message}`);
+    }
+  };
+
+  const handleCreateTask = async (payload) => {
+    try {
+      const res = await fetch('/api/tasks', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ org_id: activeOrg.id, ...payload }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      applyServerState(data.state);
+      showToast(`Додадена задача „${payload.title}“`);
+    } catch (err) {
+      showToast(`Грешка: ${err.message}`);
+    }
+  };
+
+  const handleUpdateTask = async (taskId, patch) => {
+    try {
+      const res = await fetch(`/api/tasks/${encodeURIComponent(taskId)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ org_id: activeOrg.id, ...patch }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      applyServerState(data.state);
+    } catch (err) {
+      showToast(`Грешка: ${err.message}`);
+    }
+  };
+
+  const handleDeleteTask = async (taskId) => {
+    try {
+      const res = await fetch(
+        `/api/tasks/${encodeURIComponent(taskId)}?org_id=${encodeURIComponent(activeOrg.id)}&actor=${encodeURIComponent(activeMember.name)}`,
+        { method: 'DELETE' }
+      );
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      applyServerState(data.state);
+      showToast('Задачата е избришана');
+    } catch (err) {
+      showToast(`Грешка: ${err.message}`);
+    }
+  };
+
+  const handleSyncFlagsToTasks = async () => {
+    try {
+      const res = await fetch('/api/tasks/sync-flags', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ org_id: activeOrg.id, actor: activeMember.name }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      applyServerState(data.state);
+      showToast(
+        data.addedCount > 0
+          ? `Увезени ${data.addedCount} задачи од отворени ДДВ ознаки`
+          : 'Сите ДДВ ознаки веќе се додадени во Задачи'
+      );
     } catch (err) {
       showToast(`Грешка: ${err.message}`);
     }
@@ -752,8 +823,8 @@ export default function App() {
   const mobileNavTabs = [
     { id: 'dashboard', label: 'Преглед', Icon: LayoutGrid },
     { id: 'audit', label: 'Ревизија', Icon: FileCheck2 },
-    { id: 'customer-care', label: 'Поддршка', Icon: MessageSquare },
     { id: 'transcribe', label: 'Снимки', Icon: Mic },
+    { id: 'tasks', label: 'Задачи', Icon: CheckSquare },
   ];
 
   const renderSidebarProps = (closeOnAction = false) => ({
@@ -968,6 +1039,23 @@ export default function App() {
           onInspectFileByName={handleInspectFileByName}
           onOpenPiiAudit={() => setPiiModalOpen(true)}
           onExportCsv={handleExportCsv}
+          onOpenContextMenu={openContextMenu}
+        />
+      ) : activeExt === 'tasks' ? (
+        <TasksView
+          activeOrg={activeOrg}
+          activeMember={activeMember}
+          members={members}
+          tasks={tasks}
+          syncedTasks={syncedTasks}
+          openFlagsCount={metrics?.openFlags ?? 0}
+          onCreateTask={handleCreateTask}
+          onUpdateTask={handleUpdateTask}
+          onDeleteTask={handleDeleteTask}
+          onSyncFlags={handleSyncFlagsToTasks}
+          onToggleSyncedTask={handleToggleTask}
+          onNavigateExt={setActiveExt}
+          onOpenPiiAudit={() => setPiiModalOpen(true)}
           onOpenContextMenu={openContextMenu}
         />
       ) : (

@@ -185,6 +185,20 @@ def init_db() -> None:
             audio_gain_db REAL DEFAULT 0,
             created_at REAL NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS tasks (
+            id TEXT PRIMARY KEY,
+            org_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            notes TEXT NOT NULL DEFAULT '',
+            assignee TEXT NOT NULL DEFAULT 'Администратор',
+            priority TEXT NOT NULL DEFAULT 'Среден',
+            status TEXT NOT NULL DEFAULT 'Отворена',
+            due_date TEXT NOT NULL DEFAULT '',
+            source_type TEXT NOT NULL DEFAULT 'Рачно',
+            source_ref TEXT NOT NULL DEFAULT '',
+            created_at REAL NOT NULL
+        );
         """
     )
 
@@ -238,7 +252,7 @@ def init_db() -> None:
                 "Моја Организација",
                 "Работен простор · Скопје",
                 "МК-СКП",
-                json.dumps(["dashboard", "audit"]),
+                json.dumps(["dashboard", "audit", "transcribe", "tasks"]),
                 0,
                 "",
                 now,
@@ -276,6 +290,24 @@ def init_db() -> None:
         cur.execute("ALTER TABLE recordings ADD COLUMN audio_path TEXT")
     if "audio_gain_db" not in rec_cols:
         cur.execute("ALTER TABLE recordings ADD COLUMN audio_gain_db REAL DEFAULT 0")
+
+    tasks_migrated = cur.execute(
+        "SELECT 1 FROM schema_migrations WHERE id = 'v3_enable_tasks_extension'"
+    ).fetchone()
+    if not tasks_migrated:
+        for orow in cur.execute("SELECT id, enabled_extensions_json FROM organizations").fetchall():
+            exts = [e for e in json.loads(orow["enabled_extensions_json"] or "[]") if e != "customer-care"]
+            for req_ext in ("dashboard", "audit", "transcribe", "tasks"):
+                if req_ext not in exts:
+                    exts.append(req_ext)
+            cur.execute(
+                "UPDATE organizations SET enabled_extensions_json = ? WHERE id = ?",
+                (json.dumps(exts), orow["id"]),
+            )
+        cur.execute(
+            "INSERT INTO schema_migrations (id, applied_at) VALUES ('v3_enable_tasks_extension', ?)",
+            (time.time(),),
+        )
 
     conn.commit()
     conn.close()
@@ -464,6 +496,120 @@ def update_member(member_id: str, org_id: str, name: str, role: str, region: str
     }
 
 
+def create_task(
+    org_id: str,
+    title: str,
+    notes: str = "",
+    assignee: str = "Администратор",
+    priority: str = "Среден",
+    due_date: str = "",
+    source_type: str = "Рачно",
+    source_ref: str = "",
+) -> dict[str, Any]:
+    clean_title = title.strip()
+    if not clean_title:
+        raise ValueError("Внесете наслов на задачата.")
+    tid = f"zad-{uuid.uuid4().hex[:8]}"
+    now = time.time()
+    p_val = priority if priority in ("Висок", "Среден", "Низок") else "Среден"
+    conn = get_conn()
+    conn.execute(
+        """
+        INSERT INTO tasks (id, org_id, title, notes, assignee, priority, status, due_date, source_type, source_ref, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, 'Отворена', ?, ?, ?, ?)
+        """,
+        (tid, org_id, clean_title, notes.strip(), assignee.strip() or "Администратор", p_val, due_date.strip(), source_type, source_ref, now),
+    )
+    conn.commit()
+    conn.close()
+    return {
+        "id": tid,
+        "title": clean_title,
+        "notes": notes.strip(),
+        "assignee": assignee.strip() or "Администратор",
+        "priority": p_val,
+        "status": "Отворена",
+        "dueDate": due_date.strip(),
+        "sourceType": source_type,
+        "sourceRef": source_ref,
+    }
+
+
+def update_task(
+    task_id: str,
+    org_id: str,
+    status: str | None = None,
+    priority: str | None = None,
+    assignee: str | None = None,
+    due_date: str | None = None,
+    title: str | None = None,
+) -> bool:
+    conn = get_conn()
+    row = conn.execute("SELECT * FROM tasks WHERE id = ? AND org_id = ?", (task_id, org_id)).fetchone()
+    if not row:
+        conn.close()
+        return False
+    next_status = status if status in ("Отворена", "Во тек", "Завршена") else row["status"]
+    next_priority = priority if priority in ("Висок", "Среден", "Низок") else row["priority"]
+    next_assignee = assignee.strip() if isinstance(assignee, str) and assignee.strip() else row["assignee"]
+    next_due = due_date.strip() if isinstance(due_date, str) else row["due_date"]
+    next_title = title.strip() if isinstance(title, str) and title.strip() else row["title"]
+    conn.execute(
+        """
+        UPDATE tasks SET title = ?, status = ?, priority = ?, assignee = ?, due_date = ?
+        WHERE id = ? AND org_id = ?
+        """,
+        (next_title, next_status, next_priority, next_assignee, next_due, task_id, org_id),
+    )
+    conn.commit()
+    conn.close()
+    return True
+
+
+def delete_task(task_id: str, org_id: str) -> str | None:
+    conn = get_conn()
+    row = conn.execute("SELECT title FROM tasks WHERE id = ? AND org_id = ?", (task_id, org_id)).fetchone()
+    if not row:
+        conn.close()
+        return None
+    conn.execute("DELETE FROM tasks WHERE id = ? AND org_id = ?", (task_id, org_id))
+    conn.commit()
+    conn.close()
+    return str(row["title"])
+
+
+def sync_flagged_invoices_to_tasks(org_id: str, assignee: str = "Администратор") -> int:
+    conn = get_conn()
+    flagged = conn.execute(
+        "SELECT id, vendor, variance, review_note FROM invoices WHERE org_id = ? AND status != 'Потврдено'",
+        (org_id,),
+    ).fetchall()
+    existing_refs = {
+        r["source_ref"]
+        for r in conn.execute(
+            "SELECT source_ref FROM tasks WHERE org_id = ? AND source_type = 'Ревизија'", (org_id,)
+        ).fetchall()
+    }
+    added = 0
+    now = time.time()
+    for inv in flagged:
+        if inv["id"] in existing_refs:
+            continue
+        tid = f"zad-{uuid.uuid4().hex[:8]}"
+        t_title = f"Провери ДДВ за {inv['id']} ({inv['vendor']})"
+        conn.execute(
+            """
+            INSERT INTO tasks (id, org_id, title, notes, assignee, priority, status, due_date, source_type, source_ref, created_at)
+            VALUES (?, ?, ?, ?, ?, 'Висок', 'Отворена', '', 'Ревизија', ?, ?)
+            """,
+            (tid, org_id, t_title, inv["review_note"] or "", assignee, inv["id"], now + added),
+        )
+        added += 1
+    conn.commit()
+    conn.close()
+    return added
+
+
 def delete_organization(org_id: str) -> tuple[bool, str]:
     conn = get_conn()
     count = conn.execute("SELECT COUNT(*) FROM organizations").fetchone()[0]
@@ -481,7 +627,7 @@ def delete_organization(org_id: str) -> tuple[bool, str]:
     for rec in conn.execute("SELECT file_path FROM recordings WHERE org_id = ?", (org_id,)).fetchall():
         if rec["file_path"]:
             Path(rec["file_path"]).unlink(missing_ok=True)
-    for tbl in ("chunks", "documents", "invoices", "chat_messages", "audit_threads", "audit_logs", "recordings", "members"):
+    for tbl in ("chunks", "documents", "invoices", "chat_messages", "audit_threads", "audit_logs", "recordings", "tasks", "members"):
         conn.execute(f"DELETE FROM {tbl} WHERE org_id = ?", (org_id,))
     conn.execute("DELETE FROM organizations WHERE id = ?", (org_id,))
     conn.commit()
@@ -912,6 +1058,13 @@ def serialize_workspace_state(org_id: str) -> dict[str, Any]:
             "SELECT * FROM recordings WHERE org_id = ? ORDER BY created_at DESC", (org_id,)
         ).fetchall()
     ]
+    task_rows = [
+        dict(r)
+        for r in conn.execute(
+            "SELECT * FROM tasks WHERE org_id = ? ORDER BY CASE status WHEN 'Отворена' THEN 0 WHEN 'Во тек' THEN 1 ELSE 2 END, created_at DESC",
+            (org_id,),
+        ).fetchall()
+    ]
     conn.close()
 
     members = [
@@ -1146,6 +1299,20 @@ def serialize_workspace_state(org_id: str) -> dict[str, Any]:
         "auditLogs": audit_logs,
         "recordings": recordings,
         "syncedTasks": synced_tasks,
+        "tasks": [
+            {
+                "id": t["id"],
+                "title": t["title"],
+                "notes": t["notes"],
+                "assignee": t["assignee"],
+                "priority": t["priority"],
+                "status": t["status"],
+                "dueDate": t["due_date"],
+                "sourceType": t["source_type"],
+                "sourceRef": t["source_ref"],
+            }
+            for t in task_rows
+        ],
         "metrics": {
             "totalPayables": round(total_payables),
             "totalNet": round(total_net),

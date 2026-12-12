@@ -3,6 +3,7 @@ import {
   LayoutGrid,
   FileCheck2,
   MessageSquare,
+  CheckSquare,
   Mic,
   ChevronsUpDown,
   FolderPlus,
@@ -28,8 +29,8 @@ import TaniaLogoMark from './TaniaLogo';
 const EXT_ICONS = {
   dashboard: LayoutGrid,
   audit: FileCheck2,
-  'customer-care': MessageSquare,
   transcribe: Mic,
+  tasks: CheckSquare,
 };
 
 function FileIcon({ type }) {
