@@ -1,10 +1,14 @@
+import array
 import csv
 import hashlib
 import io
 import json
+import math
+import mimetypes
 import re
 import time
 import uuid
+import wave
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -112,11 +116,40 @@ def patch_extensions(org_id: str, req: ExtensionsUpdateRequest) -> dict[str, Any
     return {"ok": True, "state": db.serialize_workspace_state(org_id)}
 
 
+class UpdateMemberRequest(BaseModel):
+    org_id: str = "glavna-organizacija"
+    name: str
+    role: str = "Член на тимот"
+    region: str = "МК-СКП"
+
+
 @app.post("/api/members")
 def create_member(req: CreateMemberRequest) -> dict[str, Any]:
     if not req.name.strip():
         raise HTTPException(status_code=400, detail="Внесете име на член.")
-    member = db.add_member(req.org_id, req.name, req.role)
+    try:
+        member = db.add_member(req.org_id, req.name, req.role)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return {"ok": True, "member": member, "state": db.serialize_workspace_state(req.org_id)}
+
+
+@app.patch("/api/members/{member_id}")
+def update_member_route(member_id: str, req: UpdateMemberRequest) -> dict[str, Any]:
+    if not req.name.strip():
+        raise HTTPException(status_code=400, detail="Внесете име на член.")
+    try:
+        member = db.update_member(member_id, req.org_id, req.name, req.role, req.region)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    db.add_audit_log(
+        org_id=req.org_id,
+        actor=member["name"],
+        extension="Поставки",
+        action=f"Ажуриран профил на корисник: {member['name']} ({member['role']}, {member['region']})",
+    )
     return {"ok": True, "member": member, "state": db.serialize_workspace_state(req.org_id)}
 
 
@@ -1332,6 +1365,36 @@ async def audit_chat(req: ChatRequest) -> dict[str, Any]:
     }
 
 
+def _normalize_wav_peak(audio_bytes: bytes, target_peak_ratio: float = 0.94, max_gain: float = 16.0) -> tuple[bytes, float]:
+    """Peak-normalize 16-bit PCM WAV up to -0.5 dBFS without clipping peaks."""
+    try:
+        with wave.open(io.BytesIO(audio_bytes), "rb") as wf:
+            params = wf.getparams()
+            if params.sampwidth != 2 or params.nframes == 0:
+                return audio_bytes, 0.0
+            raw_frames = wf.readframes(params.nframes)
+        samples = array.array("h")
+        samples.frombytes(raw_frames)
+        if not samples:
+            return audio_bytes, 0.0
+        peak = max(abs(min(samples)), abs(max(samples)))
+        if peak < 12:
+            return audio_bytes, 0.0
+        target_peak = 32767.0 * target_peak_ratio
+        gain = min(max_gain, target_peak / float(peak))
+        if abs(gain - 1.0) < 0.05:
+            return audio_bytes, 0.0
+        gain_db = round(20.0 * math.log10(gain), 1)
+        out_samples = array.array("h", (max(-32767, min(32767, int(round(s * gain)))) for s in samples))
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as out_wf:
+            out_wf.setparams(params)
+            out_wf.writeframes(out_samples.tobytes())
+        return buf.getvalue(), gain_db
+    except Exception:
+        return audio_bytes, 0.0
+
+
 @app.post("/api/transcribe/upload")
 async def upload_transcription(
     file: UploadFile = File(...),
@@ -1339,7 +1402,7 @@ async def upload_transcription(
     actor: str = Form("Администратор"),
     title: str = Form(""),
 ) -> dict[str, Any]:
-    """Whisper ASR + gliner-ner PII Shield + qwen4-13 role recognition + persistent file saving."""
+    """Whisper ASR + gliner-ner PII Shield + qwen4-13 role recognition + peak-normalized audio saving."""
     audio_bytes = await file.read()
     if not audio_bytes:
         raise HTTPException(status_code=400, detail="Аудио датотеката е празна.")
@@ -1347,6 +1410,11 @@ async def upload_transcription(
         raise HTTPException(status_code=400, detail="Аудио датотеката надминува 20 MB.")
 
     filename = Path(file.filename or "snimka.wav").name
+    ext = Path(filename).suffix.lower() or ".wav"
+    audio_gain_db = 0.0
+    if ext == ".wav" or (file.content_type and "wav" in file.content_type.lower()):
+        audio_bytes, audio_gain_db = _normalize_wav_peak(audio_bytes)
+
     asr = await litellm_client.transcribe_audio(audio_bytes, filename, file.content_type or "audio/wav")
     raw_text = (asr.get("text") or "").strip()
     lang = str(asr.get("language") or "mk").upper()
@@ -1447,6 +1515,8 @@ async def upload_transcription(
 
     db.ensure_dirs()
     saved_txt_path = db.TRANSCRIPTS_DIR / f"{rec_id}_{Path(filename).stem}.txt"
+    saved_audio_path = db.TRANSCRIPTS_DIR / f"{rec_id}_audio{ext}"
+    saved_audio_path.write_bytes(audio_bytes)
     saved_txt_path.write_text(
         f"{rec_id} — {rec_title} ({lang})\n"
         f"Времетраење: {duration_str} | Говорници: {speakers_count} | Маскирани PII: {len(masked_entities)}\n"
@@ -1459,8 +1529,8 @@ async def upload_transcription(
     conn.execute(
         """
         INSERT INTO recordings
-        (id, org_id, langs, status, title, duration, duration_sec, speakers, date_label, masked_count, actions_json, turns_json, file_path, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (id, org_id, langs, status, title, duration, duration_sec, speakers, date_label, masked_count, actions_json, turns_json, file_path, audio_path, audio_gain_db, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             rec_id,
@@ -1476,6 +1546,8 @@ async def upload_transcription(
             json.dumps(actions),
             json.dumps(turns),
             str(saved_txt_path),
+            str(saved_audio_path),
+            audio_gain_db,
             time.time(),
         ),
     )
@@ -1514,6 +1586,18 @@ def toggle_task_route(rec_id: str, action_id: str, org_id: str = "glavna-organiz
     if not ok:
         raise HTTPException(status_code=404, detail="Задачата не е пронајдена.")
     return {"ok": True, "state": db.serialize_workspace_state(org_id)}
+
+
+@app.get("/api/transcribe/{rec_id}/audio")
+def stream_recording_audio(rec_id: str) -> FileResponse:
+    conn = db.get_conn()
+    row = conn.execute("SELECT audio_path FROM recordings WHERE id = ?", (rec_id,)).fetchone()
+    conn.close()
+    if not row or not row["audio_path"] or not Path(row["audio_path"]).exists():
+        raise HTTPException(status_code=404, detail="Аудио датотеката не е пронајдена.")
+    p = Path(row["audio_path"])
+    media_type = mimetypes.guess_type(str(p))[0] or "audio/mpeg"
+    return FileResponse(path=str(p), media_type=media_type)
 
 
 @app.get("/api/transcribe/{rec_id}/download")

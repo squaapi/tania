@@ -16,6 +16,8 @@ import {
   Loader2,
   UserPlus,
   Trash2,
+  Settings,
+  Download,
 } from 'lucide-react';
 import { EXTENSIONS_META } from '../data/config';
 
@@ -48,13 +50,16 @@ export default function Sidebar({
   onDeleteThread,
   files,
   onInspectFile,
+  onDeleteDocument,
   onUploadFile,
   uploadingFile,
   members,
   activeMember,
   onSelectMember,
   onOpenAddMember,
+  onOpenUserSettings,
   onDeleteMember,
+  onOpenContextMenu,
   theme,
   onToggleTheme,
   backendLive,
@@ -247,6 +252,25 @@ export default function Sidebar({
                           >
                             <button
                               onClick={() => onSelectThread(thr.id)}
+                              onContextMenu={(e) => {
+                                if (!onOpenContextMenu) return;
+                                e.preventDefault();
+                                e.stopPropagation();
+                                const items = [
+                                  { label: 'Отвори ставка', icon: MessageSquare, onClick: () => onSelectThread(thr.id) },
+                                  { label: 'Нова ставка', icon: Plus, onClick: () => onCreateThread() },
+                                ];
+                                if ((auditThreads || []).length > 1) {
+                                  items.push({ divider: true });
+                                  items.push({
+                                    label: 'Избриши ставка',
+                                    icon: Trash2,
+                                    danger: true,
+                                    onClick: () => onDeleteThread(thr.id),
+                                  });
+                                }
+                                onOpenContextMenu(e, thr.title, items);
+                              }}
                               title={thr.title}
                               style={{
                                 flex: 1,
@@ -379,6 +403,31 @@ export default function Sidebar({
                     key={file.id}
                     className="file-item"
                     onClick={() => onInspectFile(file)}
+                    onContextMenu={(e) => {
+                      if (!onOpenContextMenu) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      const items = [
+                        { label: 'Прегледај и верификувај', icon: FileText, onClick: () => onInspectFile(file) },
+                      ];
+                      if (file.hasDownload) {
+                        items.push({
+                          label: 'Преземи анонимизиран TXT',
+                          icon: Download,
+                          onClick: () => {
+                            window.location.href = `/api/documents/${encodeURIComponent(file.id)}/anonymised`;
+                          },
+                        });
+                      }
+                      items.push({ divider: true });
+                      items.push({
+                        label: 'Избриши документ',
+                        icon: Trash2,
+                        danger: true,
+                        onClick: () => onDeleteDocument?.(file.id),
+                      });
+                      onOpenContextMenu(e, file.name, items);
+                    }}
                     title="Прегледај OCR текст, верификација на примач и маскирани PII податоци"
                   >
                     <FileIcon type={file.type} />
@@ -431,6 +480,14 @@ export default function Sidebar({
             </div>
           </div>
           <span className="user-region">{activeMember.region}</span>
+        </button>
+
+        <button
+          className="icon-btn"
+          onClick={onOpenUserSettings}
+          title="Поставки на корисник"
+        >
+          <Settings size={14} />
         </button>
 
         <button
@@ -508,6 +565,18 @@ export default function Sidebar({
               </div>
             ))}
             <div style={{ height: '1px', background: 'var(--outline-variant)', margin: '5px 0' }} />
+            <button
+              className="popover-item"
+              onClick={() => {
+                setMemberMenuOpen(false);
+                onOpenUserSettings?.();
+              }}
+              style={{ fontWeight: 500, color: 'var(--on-surface-variant)' }}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                <Settings size={13} /> Поставки на корисник…
+              </span>
+            </button>
             <button
               className="popover-item"
               onClick={() => {

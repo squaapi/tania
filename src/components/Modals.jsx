@@ -11,6 +11,10 @@ import {
   AlertTriangle,
   XCircle,
   BadgeCheck,
+  Settings,
+  Sun,
+  Moon,
+  Volume2,
 } from 'lucide-react';
 import { formatMkd, DEPT_LABELS, pluralMk } from '../data/config';
 
@@ -497,13 +501,21 @@ export function CreateOrgModal({ onCreate, onClose }) {
   );
 }
 
-export function AddMemberModal({ onAdd, onClose }) {
+function normalizeNameKey(s) {
+  return String(s || '').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+export function AddMemberModal({ existingMembers = [], onAdd, onClose }) {
   const [name, setName] = useState('');
   const [role, setRole] = useState('');
 
+  const normName = normalizeNameKey(name);
+  const isDuplicate =
+    normName.length > 0 && existingMembers.some((m) => normalizeNameKey(m.name) === normName);
+
   const handleSubmit = (e) => {
     e.preventDefault();
-    if (!name.trim()) return;
+    if (!name.trim() || isDuplicate) return;
     onAdd(name.trim(), role.trim() || 'Член на тимот');
     onClose();
   };
@@ -511,6 +523,7 @@ export function AddMemberModal({ onAdd, onClose }) {
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <form className="modal-card" style={{ maxWidth: '420px' }} onClick={(e) => e.stopPropagation()} onSubmit={handleSubmit}>
+        <div className="modal-sheet-handle" />
         <div className="modal-header">
           <div className="display" style={{ fontSize: '15px', fontWeight: 600 }}>
             Додај член во тимот
@@ -524,12 +537,21 @@ export function AddMemberModal({ onAdd, onClose }) {
             Име и презиме
             <input
               className="composer-box"
-              style={{ width: '100%', padding: '9px 12px' }}
+              style={{
+                width: '100%',
+                padding: '9px 12px',
+                borderColor: isDuplicate ? 'var(--error)' : undefined,
+              }}
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="пр. Елена Китановска"
               autoFocus
             />
+            {isDuplicate && (
+              <span style={{ fontSize: '11px', color: 'var(--error)', fontWeight: 500 }}>
+                Член со ова име веќе постои во организацијата. Изберете уникатно име.
+              </span>
+            )}
           </label>
           <label style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '12px', fontWeight: 500 }}>
             Улога
@@ -546,8 +568,177 @@ export function AddMemberModal({ onAdd, onClose }) {
           <button type="button" className="btn" onClick={onClose}>
             Откажи
           </button>
-          <button type="submit" className="btn btn-primary" disabled={!name.trim()}>
+          <button type="submit" className="btn btn-primary" disabled={!name.trim() || isDuplicate}>
             Додај член
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+const MK_REGIONS = ['МК-СКП', 'МК-БТ', 'МК-ОХ', 'МК-ТЕ', 'МК-СТ', 'МК-КУ', 'МК-ВЕ'];
+
+export function UserSettingsModal({
+  member,
+  existingMembers = [],
+  theme,
+  onToggleTheme,
+  autoNormalizeAudio,
+  onToggleAutoNormalizeAudio,
+  onSave,
+  onClose,
+}) {
+  const [name, setName] = useState(member?.name || '');
+  const [role, setRole] = useState(member?.role || '');
+  const [region, setRegion] = useState(member?.region || 'МК-СКП');
+
+  if (!member) return null;
+
+  const normName = normalizeNameKey(name);
+  const isDuplicate =
+    normName.length > 0 &&
+    existingMembers.some((m) => m.id !== member.id && normalizeNameKey(m.name) === normName);
+
+  const handleSubmit = (e) => {
+    e.preventDefault();
+    if (!name.trim() || isDuplicate) return;
+    onSave(member.id, name.trim(), role.trim() || 'Член на тимот', region);
+    onClose();
+  };
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <form className="modal-card" style={{ maxWidth: '470px' }} onClick={(e) => e.stopPropagation()} onSubmit={handleSubmit}>
+        <div className="modal-sheet-handle" />
+        <div className="modal-header">
+          <div style={{ display: 'flex', alignItems: 'center', gap: '9px' }}>
+            <Settings size={16} />
+            <div>
+              <div className="display" style={{ fontSize: '15px', fontWeight: 600 }}>
+                Поставки на корисник
+              </div>
+              <div style={{ fontSize: '11px', color: 'var(--outline)' }}>
+                Профил, тема и аудио нормализација
+              </div>
+            </div>
+          </div>
+          <button type="button" className="icon-btn" onClick={onClose}>
+            <X size={16} />
+          </button>
+        </div>
+
+        <div className="modal-body" style={{ gap: '14px' }}>
+          <label style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '12px', fontWeight: 500 }}>
+            Име и презиме
+            <input
+              className="composer-box"
+              style={{
+                width: '100%',
+                padding: '9px 12px',
+                borderColor: isDuplicate ? 'var(--error)' : undefined,
+              }}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Вашето име и презиме"
+              autoFocus
+            />
+            {isDuplicate && (
+              <span style={{ fontSize: '11px', color: 'var(--error)', fontWeight: 500 }}>
+                Веќе постои друг член со истото име. Користете уникатно име.
+              </span>
+            )}
+          </label>
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 124px', gap: '10px' }}>
+            <label style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '12px', fontWeight: 500 }}>
+              Улога
+              <input
+                className="composer-box"
+                style={{ width: '100%', padding: '9px 12px' }}
+                value={role}
+                onChange={(e) => setRole(e.target.value)}
+                placeholder="пр. Финансиски контролор"
+              />
+            </label>
+
+            <label style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '12px', fontWeight: 500 }}>
+              Регион
+              <select
+                className="composer-box"
+                style={{ width: '100%', padding: '9px 10px', cursor: 'pointer' }}
+                value={region}
+                onChange={(e) => setRegion(e.target.value)}
+              >
+                {MK_REGIONS.map((reg) => (
+                  <option key={reg} value={reg}>
+                    {reg}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+
+          <div
+            style={{
+              padding: '11px 12px',
+              borderRadius: 'var(--radius-md)',
+              border: '1px solid var(--outline-variant)',
+              background: 'var(--surface-low)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '10px',
+            }}
+          >
+            <div>
+              <div style={{ fontSize: '12.5px', fontWeight: 600 }}>Изглед (Тема)</div>
+              <div style={{ fontSize: '11px', color: 'var(--outline)' }}>
+                Тековно: {theme === 'light' ? 'Светол режим' : 'Темен режим'}
+              </div>
+            </div>
+            <button type="button" className="btn btn-sm" onClick={onToggleTheme}>
+              {theme === 'light' ? <Moon size={12} /> : <Sun size={12} />}
+              <span>{theme === 'light' ? 'Темен' : 'Светол'}</span>
+            </button>
+          </div>
+
+          <label
+            style={{
+              padding: '11px 12px',
+              borderRadius: 'var(--radius-md)',
+              border: '1px solid var(--outline-variant)',
+              background: 'var(--surface-low)',
+              display: 'flex',
+              alignItems: 'flex-start',
+              gap: '10px',
+              cursor: 'pointer',
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={autoNormalizeAudio}
+              onChange={(e) => onToggleAutoNormalizeAudio(e.target.checked)}
+              style={{ marginTop: '3px' }}
+            />
+            <div style={{ flex: 1 }}>
+              <div style={{ fontSize: '12.5px', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                <Volume2 size={13} style={{ color: 'var(--emerald)' }} />
+                Автоматска нормализација на аудио (-0.5 dBFS)
+              </div>
+              <div style={{ fontSize: '11px', color: 'var(--outline)', lineHeight: '16px' }}>
+                Ги засилува тивките аудио снимки во Транскрипција до оптимална гласност со лимитер без клипирање на пиковите.
+              </div>
+            </div>
+          </label>
+        </div>
+
+        <div className="modal-footer" style={{ justifyContent: 'flex-end' }}>
+          <button type="button" className="btn" onClick={onClose}>
+            Откажи
+          </button>
+          <button type="submit" className="btn btn-primary" disabled={!name.trim() || isDuplicate}>
+            Зачувај поставки
           </button>
         </div>
       </form>

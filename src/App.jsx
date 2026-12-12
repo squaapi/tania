@@ -12,12 +12,15 @@ import {
   ChevronsUpDown,
   X,
   Menu,
+  Settings,
+  Plus,
 } from 'lucide-react';
 import { EXTENSIONS_META, formatMkd } from './data/config';
 import Sidebar from './components/Sidebar';
 import DashboardView from './components/DashboardView';
 import AuditView from './components/AuditView';
 import TranscribeView from './components/TranscribeView';
+import ContextMenu from './components/ContextMenu';
 import {
   NotAddedExtensionView,
   OcrScanModal,
@@ -25,6 +28,7 @@ import {
   PiiAuditModal,
   CreateOrgModal,
   AddMemberModal,
+  UserSettingsModal,
   ConfirmDeleteModal,
 } from './components/Modals';
 
@@ -89,9 +93,18 @@ export default function App() {
   const [piiModalOpen, setPiiModalOpen] = useState(false);
   const [createOrgOpen, setCreateOrgOpen] = useState(false);
   const [addMemberOpen, setAddMemberOpen] = useState(false);
+  const [userSettingsOpen, setUserSettingsOpen] = useState(false);
   const [pendingDelete, setPendingDelete] = useState(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [contextMenu, setContextMenu] = useState(null);
+  const [autoNormalizeAudio, setAutoNormalizeAudio] = useState(
+    () => localStorage.getItem('tania_auto_normalize') !== 'false'
+  );
   const [toast, setToast] = useState(null);
+
+  useEffect(() => {
+    localStorage.setItem('tania_auto_normalize', String(autoNormalizeAudio));
+  }, [autoNormalizeAudio]);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -297,14 +310,57 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ org_id: activeOrg.id, name, role }),
       });
-      if (!res.ok) throw new Error('Грешка при додавање');
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || 'Грешка при додавање');
+      }
       const data = await res.json();
       applyServerState(data.state);
       if (data.member?.id) setActiveMemberId(data.member.id);
       showToast(`Додаден член „${name}“`);
     } catch (err) {
-      showToast(`Неуспешно додавање: ${err.message}`);
+      showToast(err.message || 'Неуспешно додавање');
     }
+  };
+
+  const handleUpdateMember = async (memberId, name, role, region) => {
+    try {
+      const res = await fetch(`/api/members/${encodeURIComponent(memberId)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ org_id: activeOrg.id, name, role, region }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || 'Грешка при зачувување');
+      }
+      const data = await res.json();
+      applyServerState(data.state);
+      showToast(`Поставките за „${name}“ се зачувани`);
+    } catch (err) {
+      showToast(err.message || 'Неуспешно зачувување');
+    }
+  };
+
+  const openContextMenu = (e, title, items) => {
+    setContextMenu({ x: e.clientX, y: e.clientY, title, items });
+  };
+
+  const handleGlobalContextMenu = (e) => {
+    const tag = (e.target?.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea' || e.target?.isContentEditable) return;
+    e.preventDefault();
+    openContextMenu(e, activeOrg.name, [
+      { label: 'Нова ставка во Ревизија', icon: Plus, onClick: handleCreateThread },
+      { label: 'Поставки на корисник', icon: Settings, onClick: () => setUserSettingsOpen(true) },
+      {
+        label: theme === 'light' ? 'Префрли во Темен режим' : 'Префрли во Светол режим',
+        icon: theme === 'light' ? Moon : Sun,
+        onClick: () => setTheme((t) => (t === 'light' ? 'dark' : 'light')),
+      },
+      { divider: true },
+      { label: 'PII Заштита дневник', icon: ShieldCheck, onClick: () => setPiiModalOpen(true) },
+    ]);
   };
 
   const handleConfirmDocVerification = async (docId) => {
@@ -719,6 +775,10 @@ export default function App() {
       setInspectFile(file);
       if (closeOnAction) setMobileMenuOpen(false);
     },
+    onDeleteDocument: (docId) => {
+      requestDeleteDocument(docId);
+      if (closeOnAction) setMobileMenuOpen(false);
+    },
     onUploadFile: handleUploadFile,
     uploadingFile,
     members,
@@ -731,17 +791,22 @@ export default function App() {
       setAddMemberOpen(true);
       if (closeOnAction) setMobileMenuOpen(false);
     },
+    onOpenUserSettings: () => {
+      setUserSettingsOpen(true);
+      if (closeOnAction) setMobileMenuOpen(false);
+    },
     onDeleteMember: (mId) => {
       requestDeleteMember(mId);
       if (closeOnAction) setMobileMenuOpen(false);
     },
+    onOpenContextMenu: openContextMenu,
     theme,
     onToggleTheme: () => setTheme((t) => (t === 'light' ? 'dark' : 'light')),
     backendLive,
   });
 
   return (
-    <div className="app-shell">
+    <div className="app-shell" onContextMenu={handleGlobalContextMenu}>
       {/* Desktop Sidebar */}
       <Sidebar className="desktop-sidebar" {...renderSidebarProps(false)} />
 
@@ -855,9 +920,12 @@ export default function App() {
           onClearChat={handleClearChat}
           onUploadFile={handleUploadFile}
           onInspectScan={setOcrModalInvoice}
+          onApproveRevision={handleApproveRevision}
+          onDeleteInvoice={requestDeleteInvoice}
           onInspectFileByName={handleInspectFileByName}
           onOpenPiiAudit={() => setPiiModalOpen(true)}
           onExportCsv={handleExportCsv}
+          onOpenContextMenu={openContextMenu}
         />
       ) : (
         <TranscribeView
@@ -871,6 +939,8 @@ export default function App() {
           onDeleteRecording={requestDeleteRecording}
           onActionNavigate={(act) => setActiveExt(act.targetExt || 'audit')}
           onOpenPiiAudit={() => setPiiModalOpen(true)}
+          autoNormalizeAudio={autoNormalizeAudio}
+          onOpenContextMenu={openContextMenu}
         />
       )}
 
@@ -890,7 +960,25 @@ export default function App() {
       />
       {piiModalOpen && <PiiAuditModal logs={auditLogs} onClose={() => setPiiModalOpen(false)} />}
       {createOrgOpen && <CreateOrgModal onCreate={handleCreateOrg} onClose={() => setCreateOrgOpen(false)} />}
-      {addMemberOpen && <AddMemberModal onAdd={handleAddMember} onClose={() => setAddMemberOpen(false)} />}
+      {addMemberOpen && (
+        <AddMemberModal
+          existingMembers={members}
+          onAdd={handleAddMember}
+          onClose={() => setAddMemberOpen(false)}
+        />
+      )}
+      {userSettingsOpen && (
+        <UserSettingsModal
+          member={activeMember}
+          existingMembers={members}
+          theme={theme}
+          onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
+          autoNormalizeAudio={autoNormalizeAudio}
+          onToggleAutoNormalizeAudio={setAutoNormalizeAudio}
+          onSave={handleUpdateMember}
+          onClose={() => setUserSettingsOpen(false)}
+        />
+      )}
       {pendingDelete && (
         <ConfirmDeleteModal
           pendingDelete={pendingDelete}
@@ -899,6 +987,8 @@ export default function App() {
           onClose={() => setPendingDelete(null)}
         />
       )}
+
+      <ContextMenu menu={contextMenu} onClose={() => setContextMenu(null)} />
 
       {/* Mobile Sticky Bottom Navigation Bar */}
       <nav className="mobile-bottom-nav" aria-label="Главна навигација">

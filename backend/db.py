@@ -181,8 +181,8 @@ def init_db() -> None:
             actions_json TEXT NOT NULL,
             turns_json TEXT NOT NULL,
             file_path TEXT,
-            file_hash TEXT,
-            verification_json TEXT,
+            audio_path TEXT,
+            audio_gain_db REAL DEFAULT 0,
             created_at REAL NOT NULL
         );
         """
@@ -270,6 +270,12 @@ def init_db() -> None:
     inv_cols = {r["name"] for r in cur.execute("PRAGMA table_info(invoices)").fetchall()}
     if "verification_json" not in inv_cols:
         cur.execute("ALTER TABLE invoices ADD COLUMN verification_json TEXT")
+
+    rec_cols = {r["name"] for r in cur.execute("PRAGMA table_info(recordings)").fetchall()}
+    if "audio_path" not in rec_cols:
+        cur.execute("ALTER TABLE recordings ADD COLUMN audio_path TEXT")
+    if "audio_gain_db" not in rec_cols:
+        cur.execute("ALTER TABLE recordings ADD COLUMN audio_gain_db REAL DEFAULT 0")
 
     conn.commit()
     conn.close()
@@ -377,17 +383,31 @@ def update_org_extensions(org_id: str, enabled_extensions: list[str]) -> list[di
     return list_organizations()
 
 
-def add_member(org_id: str, name: str, role: str) -> dict[str, Any]:
-    parts = [p for p in name.strip().split() if p]
+def _norm_member_name(name: str) -> str:
+    return re.sub(r"\s+", " ", str(name or "").strip()).casefold()
+
+
+def add_member(org_id: str, name: str, role: str, region: str = "МК-СКП") -> dict[str, Any]:
+    clean_name = re.sub(r"\s+", " ", name.strip())
+    if not clean_name:
+        raise ValueError("Внесете име на член.")
+    conn = get_conn()
+    existing = conn.execute("SELECT name FROM members WHERE org_id = ?", (org_id,)).fetchall()
+    target_key = _norm_member_name(clean_name)
+    if any(_norm_member_name(r["name"]) == target_key for r in existing):
+        conn.close()
+        raise ValueError(f"Член со името „{clean_name}“ веќе постои во оваа организација.")
+    parts = [p for p in clean_name.split() if p]
     initials = "".join(p[0].upper() for p in parts[:2]) or "ЧЛ"
     mem_id = f"mem-{uuid.uuid4().hex[:10]}"
-    conn = get_conn()
+    clean_role = role.strip() or "Член на тимот"
+    clean_region = region.strip() or "МК-СКП"
     conn.execute(
         """
         INSERT INTO members (id, org_id, initials, name, role, region, created_at)
         VALUES (?, ?, ?, ?, ?, ?, ?)
         """,
-        (mem_id, org_id, initials, name.strip(), role.strip() or "Член на тимот", "МК-СКП", time.time()),
+        (mem_id, org_id, initials, clean_name, clean_role, clean_region, time.time()),
     )
     conn.commit()
     conn.close()
@@ -395,9 +415,52 @@ def add_member(org_id: str, name: str, role: str) -> dict[str, Any]:
         "id": mem_id,
         "orgId": org_id,
         "initials": initials,
-        "name": name.strip(),
-        "role": role.strip() or "Член на тимот",
-        "region": "МК-СКП",
+        "name": clean_name,
+        "role": clean_role,
+        "region": clean_region,
+    }
+
+
+def update_member(member_id: str, org_id: str, name: str, role: str, region: str = "МК-СКП") -> dict[str, Any]:
+    clean_name = re.sub(r"\s+", " ", name.strip())
+    if not clean_name:
+        raise ValueError("Внесете име на член.")
+    conn = get_conn()
+    cur_row = conn.execute(
+        "SELECT id FROM members WHERE id = ? AND org_id = ?",
+        (member_id, org_id),
+    ).fetchone()
+    if not cur_row:
+        conn.close()
+        raise LookupError("Членот не е пронајден.")
+    others = conn.execute(
+        "SELECT id, name FROM members WHERE org_id = ? AND id != ?",
+        (org_id, member_id),
+    ).fetchall()
+    target_key = _norm_member_name(clean_name)
+    if any(_norm_member_name(r["name"]) == target_key for r in others):
+        conn.close()
+        raise ValueError(f"Член со името „{clean_name}“ веќе постои во оваа организација.")
+    parts = [p for p in clean_name.split() if p]
+    initials = "".join(p[0].upper() for p in parts[:2]) or "ЧЛ"
+    clean_role = role.strip() or "Член на тимот"
+    clean_region = region.strip() or "МК-СКП"
+    conn.execute(
+        """
+        UPDATE members SET initials = ?, name = ?, role = ?, region = ?
+        WHERE id = ? AND org_id = ?
+        """,
+        (initials, clean_name, clean_role, clean_region, member_id, org_id),
+    )
+    conn.commit()
+    conn.close()
+    return {
+        "id": member_id,
+        "orgId": org_id,
+        "initials": initials,
+        "name": clean_name,
+        "role": clean_role,
+        "region": clean_region,
     }
 
 
@@ -448,13 +511,15 @@ def delete_member(member_id: str, org_id: str) -> tuple[bool, str]:
 def delete_recording(rec_id: str, org_id: str) -> str | None:
     conn = get_conn()
     row = conn.execute(
-        "SELECT title, file_path FROM recordings WHERE id = ? AND org_id = ?", (rec_id, org_id)
+        "SELECT title, file_path, audio_path FROM recordings WHERE id = ? AND org_id = ?", (rec_id, org_id)
     ).fetchone()
     if not row:
         conn.close()
         return None
     if row["file_path"]:
         Path(row["file_path"]).unlink(missing_ok=True)
+    if row["audio_path"]:
+        Path(row["audio_path"]).unlink(missing_ok=True)
     conn.execute("DELETE FROM recordings WHERE id = ? AND org_id = ?", (rec_id, org_id))
     conn.commit()
     conn.close()
@@ -1039,6 +1104,9 @@ def serialize_workspace_state(org_id: str) -> dict[str, Any]:
                 "actions": acts,
                 "turns": json.loads(r["turns_json"] or "[]"),
                 "savedFile": Path(r["file_path"]).name if r["file_path"] else None,
+                "hasAudio": bool(r.get("audio_path") and Path(r["audio_path"]).exists()),
+                "audioUrl": f"/api/transcribe/{r['id']}/audio" if r.get("audio_path") else None,
+                "audioGainDb": round(float(r.get("audio_gain_db") or 0.0), 1),
             }
         )
         for a in acts:

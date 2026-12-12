@@ -1453,6 +1453,70 @@
   background: var(--surface-low);
 }
 
+/* Right-click Liquid Glass Context Menu */
+.context-menu {
+  position: fixed;
+  z-index: 160;
+  background: var(--glass-composer-bg);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--popover-shadow);
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  animation: fadeIn 110ms ease-out;
+}
+
+.context-menu-title {
+  padding: 5px 9px 4px;
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--outline);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 240px;
+}
+
+.context-menu-divider {
+  height: 1px;
+  background: var(--outline-variant);
+  margin: 3px 4px;
+}
+
+.context-menu-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--on-surface);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background var(--ease-state);
+}
+
+.context-menu-item:hover:not(:disabled) {
+  background: var(--surface-low);
+}
+
+.context-menu-item.danger {
+  color: var(--error);
+}
+
+.context-menu-item.danger:hover:not(:disabled) {
+  background: var(--error-container);
+}
+
 .modal-backdrop {
   position: fixed;
   inset: 0;

@@ -17,6 +17,8 @@ import {
   MessageSquare,
   X,
   ChevronRight,
+  CheckCircle2,
+  Copy,
 } from 'lucide-react';
 import { formatMkd, DEPT_LABELS, pluralMk } from '../data/config';
 import { SpendTimelineChart, CategoryBarsChart } from './Charts';
@@ -81,9 +83,12 @@ export default function AuditView({
   onClearChat,
   onUploadFile,
   onInspectScan,
+  onApproveRevision,
+  onDeleteInvoice,
   onInspectFileByName,
   onOpenPiiAudit,
   onExportCsv,
+  onOpenContextMenu,
 }) {
   const [input, setInput] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
@@ -659,6 +664,34 @@ export default function AuditView({
                         const isFlag = inv.status !== 'Потврдено';
                         const isSel = selectedInvoiceId === inv.id;
                         const displayAmount = !isFlag ? inv.revisedAmount : inv.amount;
+                        const openInvoiceMenu = (e) => {
+                          if (!onOpenContextMenu) return;
+                          e.preventDefault();
+                          e.stopPropagation();
+                          const items = [
+                            { label: 'Отвори детали и OCR', icon: FileText, onClick: () => onInspectScan(inv) },
+                          ];
+                          if (isFlag && onApproveRevision) {
+                            items.push({
+                              label: 'Потврди преглед',
+                              icon: CheckCircle2,
+                              onClick: () => onApproveRevision(inv.id),
+                            });
+                          }
+                          items.push({
+                            label: `Копирај број (${inv.id})`,
+                            icon: Copy,
+                            onClick: () => navigator.clipboard?.writeText(inv.id),
+                          });
+                          items.push({ divider: true });
+                          items.push({
+                            label: 'Избриши фактура',
+                            icon: Trash2,
+                            danger: true,
+                            onClick: () => onDeleteInvoice?.(inv.id),
+                          });
+                          onOpenContextMenu(e, `${inv.id} · ${inv.vendor}`, items);
+                        };
                         return (
                           <tr
                             key={inv.id}
@@ -667,6 +700,7 @@ export default function AuditView({
                               setSelectedInvoiceId(inv.id);
                               onInspectScan(inv);
                             }}
+                            onContextMenu={openInvoiceMenu}
                           >
                             <td className="mono" style={{ fontWeight: 600, whiteSpace: 'nowrap' }}>
                               {inv.id}
@@ -706,6 +740,29 @@ export default function AuditView({
                           onClick={() => {
                             setSelectedInvoiceId(inv.id);
                             onInspectScan(inv);
+                          }}
+                          onContextMenu={(e) => {
+                            if (!onOpenContextMenu) return;
+                            e.preventDefault();
+                            e.stopPropagation();
+                            const items = [
+                              { label: 'Отвори детали и OCR', icon: FileText, onClick: () => onInspectScan(inv) },
+                            ];
+                            if (isFlag && onApproveRevision) {
+                              items.push({
+                                label: 'Потврди преглед',
+                                icon: CheckCircle2,
+                                onClick: () => onApproveRevision(inv.id),
+                              });
+                            }
+                            items.push({ divider: true });
+                            items.push({
+                              label: 'Избриши фактура',
+                              icon: Trash2,
+                              danger: true,
+                              onClick: () => onDeleteInvoice?.(inv.id),
+                            });
+                            onOpenContextMenu(e, `${inv.id} · ${inv.vendor}`, items);
                           }}
                         >
                           <div className="mobile-list-row-top">
