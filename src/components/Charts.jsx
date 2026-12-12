@@ -1,91 +1,75 @@
 import React, { useState } from 'react';
-import { formatMkd } from '../data/mockData';
+import { formatMkd } from '../data/config';
 
-export function TrajectoryChart({ data }) {
+export function SpendTimelineChart({ data }) {
   const [hoverIdx, setHoverIdx] = useState(null);
+
+  if (!data || data.length === 0) {
+    return (
+      <div
+        style={{
+          height: '140px',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          fontSize: '12px',
+          color: 'var(--outline)',
+          border: '1px dashed var(--outline-variant)',
+          borderRadius: 'var(--radius-md)',
+          textAlign: 'center',
+          padding: '16px',
+        }}
+      >
+        Прикачете фактури или CSV датотека во Ревизија за да се прикаже временскиот тренд во МКД.
+      </div>
+    );
+  }
+
   const w = 520;
-  const h = 164;
-  const padX = 28;
+  const h = 156;
+  const padX = 32;
   const padTop = 18;
-  const padBottom = 30;
-  const maxVal = 1050000;
+  const padBottom = 28;
+  const maxVal = Math.max(...data.map((d) => d.spend), 1) * 1.15;
 
-  const getX = (i) => padX + (i * (w - padX * 2)) / (data.length - 1);
+  const getX = (i) => (data.length === 1 ? w / 2 : padX + (i * (w - padX * 2)) / (data.length - 1));
   const getY = (val) => h - padBottom - (val / maxVal) * (h - padTop - padBottom);
-
-  const buildPath = (key) =>
-    data.map((d, i) => `${i === 0 ? 'M' : 'L'} ${getX(i)} ${getY(d[key])}`).join(' ');
+  const path = data.map((d, i) => `${i === 0 ? 'M' : 'L'} ${getX(i)} ${getY(d.spend)}`).join(' ');
 
   return (
     <div className="svg-chart-wrap">
       <svg viewBox={`0 0 ${w} ${h}`} style={{ width: '100%', height: 'auto', display: 'block' }}>
-        {[0.25, 0.55, 0.85].map((ratio, idx) => {
-          const y = h - padBottom - ratio * (h - padTop - padBottom);
-          return (
-            <line
-              key={idx}
-              x1={padX}
-              x2={w - padX}
-              y1={y}
-              y2={y}
-              stroke="var(--outline-variant)"
-              strokeWidth="1"
-            />
-          );
+        {[0.25, 0.55, 0.85].map((r, idx) => {
+          const y = h - padBottom - r * (h - padTop - padBottom);
+          return <line key={idx} x1={padX} x2={w - padX} y1={y} y2={y} stroke="var(--outline-variant)" />;
         })}
-
-        {/* Spend dashed */}
-        <path
-          d={buildPath('spend')}
-          fill="none"
-          stroke="var(--outline)"
-          strokeWidth="1.75"
-          strokeDasharray="4 4"
-        />
-        {/* Profit emerald */}
-        <path d={buildPath('profit')} fill="none" stroke="var(--emerald)" strokeWidth="2" />
-        {/* Revenue primary */}
-        <path d={buildPath('revenue')} fill="none" stroke="var(--primary)" strokeWidth="2.1" />
-
-        {/* End dots + hover targets */}
+        {data.length > 1 && <path d={path} fill="none" stroke="var(--primary)" strokeWidth="2.1" />}
         {data.map((d, i) => {
           const cx = getX(i);
+          const cy = getY(d.spend);
           const isLast = i === data.length - 1;
-          const isHovered = hoverIdx === i;
           return (
-            <g key={d.month}>
-              {isHovered && (
-                <line
-                  x1={cx}
-                  x2={cx}
-                  y1={padTop}
-                  y2={h - padBottom}
-                  stroke="var(--outline-variant)"
-                  strokeWidth="1"
-                  strokeDasharray="2 2"
-                />
-              )}
-              {(isLast || isHovered) && (
-                <>
-                  <circle cx={cx} cy={getY(d.revenue)} r={isHovered ? 4 : 3.2} fill="var(--primary)" />
-                  <circle cx={cx} cy={getY(d.profit)} r={isHovered ? 4 : 3.2} fill="var(--emerald)" />
-                  <circle cx={cx} cy={getY(d.spend)} r={isHovered ? 3.5 : 2.8} fill="var(--outline)" />
-                </>
-              )}
+            <g key={`${d.label}-${i}`}>
+              <circle
+                cx={cx}
+                cy={cy}
+                r={hoverIdx === i ? 4.5 : 3.5}
+                fill={isLast ? 'var(--emerald)' : 'var(--primary)'}
+              />
               <text
                 x={cx}
-                y={h - 8}
+                y={h - 7}
                 textAnchor="middle"
                 fill="var(--outline)"
                 fontSize="10"
                 fontFamily="var(--font-mono)"
               >
-                {d.month}
+                {d.label.slice(0, 10)}
               </text>
               <rect
-                x={cx - 32}
+                x={cx - 28}
                 y={padTop}
-                width={64}
+                width={56}
                 height={h - padTop}
                 fill="transparent"
                 style={{ cursor: 'crosshair' }}
@@ -101,84 +85,12 @@ export function TrajectoryChart({ data }) {
         <div
           className="chart-tooltip mono"
           style={{
-            left: `${Math.min(72, Math.max(8, (hoverIdx / (data.length - 1)) * 78))}%`,
+            left: `${Math.min(70, Math.max(8, (hoverIdx / Math.max(1, data.length - 1)) * 75))}%`,
             top: '6px',
           }}
         >
-          <div style={{ fontWeight: 600, marginBottom: '2px' }}>{data[hoverIdx].month} 2026</div>
-          <div>Rev: {formatMkd(data[hoverIdx].revenue)} MKD</div>
-          <div style={{ color: '#6EE7B7' }}>Profit: {formatMkd(data[hoverIdx].profit)} MKD</div>
-          <div style={{ opacity: 0.8 }}>Spend: {formatMkd(data[hoverIdx].spend)} MKD</div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-export function MiniSpendLineChart({ data }) {
-  const [hoverIdx, setHoverIdx] = useState(null);
-  const w = 260;
-  const h = 112;
-  const padX = 18;
-  const padTop = 14;
-  const padBottom = 24;
-  const minVal = 190000;
-  const maxVal = 370000;
-
-  const getX = (i) => padX + (i * (w - padX * 2)) / (data.length - 1);
-  const getY = (val) => h - padBottom - ((val - minVal) / (maxVal - minVal)) * (h - padTop - padBottom);
-  const path = data.map((d, i) => `${i === 0 ? 'M' : 'L'} ${getX(i)} ${getY(d.spend)}`).join(' ');
-
-  return (
-    <div className="svg-chart-wrap">
-      <svg viewBox={`0 0 ${w} ${h}`} style={{ width: '100%', height: 'auto', display: 'block' }}>
-        {[0.25, 0.65].map((r, idx) => {
-          const y = h - padBottom - r * (h - padTop - padBottom);
-          return <line key={idx} x1={padX} x2={w - padX} y1={y} y2={y} stroke="var(--outline-variant)" />;
-        })}
-        <path d={path} fill="none" stroke="var(--primary)" strokeWidth="1.9" />
-        {data.map((d, i) => {
-          const cx = getX(i);
-          const cy = getY(d.spend);
-          const isLast = i === data.length - 1;
-          return (
-            <g key={d.month}>
-              <circle
-                cx={cx}
-                cy={cy}
-                r={hoverIdx === i ? 4.2 : 3}
-                fill={isLast ? 'var(--emerald)' : 'var(--primary)'}
-              />
-              <text
-                x={cx}
-                y={h - 6}
-                textAnchor="middle"
-                fill="var(--outline)"
-                fontSize="9.5"
-                fontFamily="var(--font-mono)"
-              >
-                {d.month}
-              </text>
-              <rect
-                x={cx - 22}
-                y={padTop}
-                width={44}
-                height={h - padTop}
-                fill="transparent"
-                style={{ cursor: 'pointer' }}
-                onMouseEnter={() => setHoverIdx(i)}
-                onMouseLeave={() => setHoverIdx(null)}
-              />
-            </g>
-          );
-        })}
-      </svg>
-      {hoverIdx !== null && (
-        <div
-          className="chart-tooltip mono"
-          style={{ left: `${Math.min(55, hoverIdx * 18)}%`, top: '2px' }}
-        >
-          {data[hoverIdx].month}: {formatMkd(data[hoverIdx].spend)} MKD
+          <div>{data[hoverIdx].label}</div>
+          <div style={{ fontWeight: 600 }}>{formatMkd(data[hoverIdx].spend)} МКД</div>
         </div>
       )}
     </div>
@@ -186,28 +98,49 @@ export function MiniSpendLineChart({ data }) {
 }
 
 export function CategoryBarsChart({ categories, activeDept, onSelectDept }) {
-  const maxVal = Math.max(...categories.map((c) => c.amount), 1);
+  const maxVal = Math.max(...categories.map((c) => c.amount), 0);
+
+  if (maxVal <= 0) {
+    return (
+      <div
+        style={{
+          height: '92px',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          fontSize: '11.5px',
+          color: 'var(--outline)',
+          border: '1px dashed var(--outline-variant)',
+          borderRadius: 'var(--radius-md)',
+          textAlign: 'center',
+          padding: '10px',
+        }}
+      >
+        Нема евидентирани трошоци по категорија.
+      </div>
+    );
+  }
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', paddingTop: '6px' }}>
       <div
         style={{
           display: 'grid',
-          gridTemplateColumns: 'repeat(4, 1fr)',
+          gridTemplateColumns: `repeat(${categories.length}, 1fr)`,
           alignItems: 'end',
-          gap: '12px',
-          height: '86px',
-          padding: '0 8px',
+          gap: '10px',
+          height: '92px',
+          padding: '0 6px',
         }}
       >
         {categories.map((cat) => {
-          const pct = Math.max(22, Math.round((cat.amount / maxVal) * 100));
+          const pct = cat.amount > 0 ? Math.max(18, Math.round((cat.amount / maxVal) * 100)) : 4;
           const isSelected = activeDept === cat.dept;
           return (
             <button
               key={cat.dept}
               onClick={() => onSelectDept(isSelected ? null : cat.dept)}
-              title={`${cat.label}: ${formatMkd(cat.amount)} MKD (click to filter ledger)`}
+              title={`${cat.label}: ${formatMkd(cat.amount)} МКД (кликни за филтер)`}
               style={{
                 border: 'none',
                 background: 'transparent',
@@ -217,7 +150,7 @@ export function CategoryBarsChart({ categories, activeDept, onSelectDept }) {
                 flexDirection: 'column',
                 justifyContent: 'flex-end',
                 alignItems: 'center',
-                gap: '7px',
+                gap: '6px',
                 cursor: 'pointer',
                 opacity: activeDept && !isSelected ? 0.45 : 1,
                 transition: 'opacity 120ms ease-out',
@@ -229,14 +162,14 @@ export function CategoryBarsChart({ categories, activeDept, onSelectDept }) {
                   maxWidth: '34px',
                   height: `${pct}%`,
                   borderRadius: '4px 4px 2px 2px',
-                  background: cat.color,
+                  background: cat.amount > 0 ? cat.color : 'var(--surface-high)',
                   outline: isSelected ? '2px solid var(--emerald)' : 'none',
                   outlineOffset: '2px',
                   transition: 'height 220ms ease-out',
                 }}
               />
               <span className="mono" style={{ fontSize: '9.5px', color: 'var(--outline)' }}>
-                {cat.dept}
+                {cat.short}
               </span>
             </button>
           );

@@ -28,13 +28,14 @@ LITELLM_API_KEY = os.environ.get("LITELLM_API_KEY", "")
 QWEN_MODEL = os.environ.get("QWEN_MODEL", "qwen4-13")
 
 # Enforce VEZILKA's rule: 1 concurrent request in parallel per model
-_MODEL_LOCKS: dict[str, asyncio.Semaphore] = {}
+_MODEL_LOCKS: dict[tuple[int, str], asyncio.Semaphore] = {}
 
 
 def _lock_for(model: str) -> asyncio.Semaphore:
-    if model not in _MODEL_LOCKS:
-        _MODEL_LOCKS[model] = asyncio.Semaphore(1)
-    return _MODEL_LOCKS[model]
+    key = (id(asyncio.get_running_loop()), model)
+    if key not in _MODEL_LOCKS:
+        _MODEL_LOCKS[key] = asyncio.Semaphore(1)
+    return _MODEL_LOCKS[key]
 
 
 def is_configured() -> bool:
@@ -54,20 +55,22 @@ async def _post_json(model: str, path: str, payload: dict[str, Any], timeout: fl
 
     last_err: Exception | None = None
     async with sem:
-        for attempt in range(3):
+        for attempt in range(5):
             try:
                 async with httpx.AsyncClient(timeout=timeout) as client:
                     resp = await client.post(url, headers=headers, json=payload)
                 if resp.status_code in (429, 500, 502, 503, 504):
-                    await asyncio.sleep(1.5 * (2**attempt))
+                    retry_after = resp.headers.get("retry-after")
+                    wait_s = float(retry_after) if retry_after and retry_after.isdigit() else min(12.0, 2.0 * (attempt + 1))
+                    await asyncio.sleep(wait_s)
                     last_err = RuntimeError(f"LiteLLM HTTP {resp.status_code}")
                     continue
                 resp.raise_for_status()
                 return resp.json()
             except Exception as exc:
                 last_err = exc
-                if attempt < 2:
-                    await asyncio.sleep(1.2 * (2**attempt))
+                if attempt < 4:
+                    await asyncio.sleep(min(10.0, 1.5 * (attempt + 1)))
         raise RuntimeError(f"LiteLLM call to {model} failed: {last_err}")
 
 

@@ -18,6 +18,14 @@ FORBIDDEN_SQL = re.compile(
     re.IGNORECASE,
 )
 
+DEPT_LABELS = {
+    "CLOUD": "ИТ и Облак",
+    "LOGIS": "Логистика и Возен парк",
+    "LEGAL": "Правни и Советодавни",
+    "UTIL": "Енергија и Режии",
+    "OTHER": "Останато",
+}
+
 
 def ensure_dirs() -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -38,6 +46,32 @@ def init_db() -> None:
 
     cur.executescript(
         """
+        CREATE TABLE IF NOT EXISTS schema_migrations (
+            id TEXT PRIMARY KEY,
+            applied_at REAL NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS organizations (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            subtitle TEXT NOT NULL,
+            region TEXT NOT NULL DEFAULT 'МК-СКП',
+            enabled_extensions_json TEXT NOT NULL,
+            widget_connected INTEGER NOT NULL DEFAULT 0,
+            site_domain TEXT NOT NULL DEFAULT '',
+            created_at REAL NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS members (
+            id TEXT PRIMARY KEY,
+            org_id TEXT NOT NULL,
+            initials TEXT NOT NULL,
+            name TEXT NOT NULL,
+            role TEXT NOT NULL,
+            region TEXT NOT NULL DEFAULT 'МК-СКП',
+            created_at REAL NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS documents (
             id TEXT PRIMARY KEY,
             org_id TEXT NOT NULL,
@@ -86,6 +120,20 @@ def init_db() -> None:
             created_at REAL NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS chat_messages (
+            id TEXT PRIMARY KEY,
+            org_id TEXT NOT NULL,
+            role TEXT NOT NULL,
+            author TEXT NOT NULL,
+            time TEXT NOT NULL,
+            text TEXT NOT NULL,
+            sql_query TEXT,
+            sql_result_json TEXT,
+            citations_json TEXT NOT NULL,
+            masked_count INTEGER DEFAULT 0,
+            created_at REAL NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS audit_logs (
             id TEXT PRIMARY KEY,
             org_id TEXT NOT NULL,
@@ -117,291 +165,220 @@ def init_db() -> None:
         """
     )
 
-    # Seed realistic Macedonian demo workspace if empty
-    count = cur.execute("SELECT COUNT(*) FROM invoices").fetchone()[0]
-    if count == 0:
-        _seed_initial_data(cur)
+    # One-time migration to purge legacy v1 seeded demo rows on persistent RepoRun volumes
+    migrated = cur.execute(
+        "SELECT 1 FROM schema_migrations WHERE id = 'v2_purge_legacy_demo_data'"
+    ).fetchone()
+    if not migrated:
+        legacy_doc_ids = ("inv-0418", "supplier-ledger", "ddv-schedule", "pelister-sla")
+        legacy_inv_ids = ("INV-0418", "INV-0417", "INV-0416", "INV-0415")
+        legacy_log_ids = ("aud-1", "aud-2", "aud-3")
+        cur.execute(
+            f"DELETE FROM documents WHERE id IN ({','.join('?' for _ in legacy_doc_ids)})",
+            legacy_doc_ids,
+        )
+        cur.execute(
+            f"DELETE FROM chunks WHERE doc_id IN ({','.join('?' for _ in legacy_doc_ids)})",
+            legacy_doc_ids,
+        )
+        cur.execute(
+            f"DELETE FROM invoices WHERE id IN ({','.join('?' for _ in legacy_inv_ids)})",
+            legacy_inv_ids,
+        )
+        cur.execute(
+            f"DELETE FROM audit_logs WHERE id IN ({','.join('?' for _ in legacy_log_ids)})",
+            legacy_log_ids,
+        )
+        cur.execute("DELETE FROM recordings WHERE id = 'REC-084'")
+        legacy_rec_file = TRANSCRIPTS_DIR / "REC-084.txt"
+        if legacy_rec_file.exists():
+            legacy_rec_file.unlink(missing_ok=True)
+        cur.execute(
+            "INSERT INTO schema_migrations (id, applied_at) VALUES ('v2_purge_legacy_demo_data', ?)",
+            (time.time(),),
+        )
+
+    # Ensure at least one clean empty workspace organization & default member exist
+    org_count = cur.execute("SELECT COUNT(*) FROM organizations").fetchone()[0]
+    if org_count == 0:
+        now = time.time()
+        cur.execute(
+            """
+            INSERT INTO organizations (id, name, subtitle, region, enabled_extensions_json, widget_connected, site_domain, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "glavna-organizacija",
+                "Моја Организација",
+                "Работен простор · Скопје",
+                "МК-СКП",
+                json.dumps(["dashboard", "audit"]),
+                0,
+                "",
+                now,
+            ),
+        )
+        cur.execute(
+            """
+            INSERT INTO members (id, org_id, initials, name, role, region, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "member-1",
+                "glavna-organizacija",
+                "АД",
+                "Администратор",
+                "Сопственик на просторот",
+                "МК-СКП",
+                now,
+            ),
+        )
 
     conn.commit()
     conn.close()
 
 
-def _seed_initial_data(cur: sqlite3.Cursor) -> None:
-    now = time.time()
-    org = "makedonija-holding"
-
-    seed_docs = [
-        (
-            "inv-0418",
-            org,
-            "INV-2026-0418.pdf",
-            "1.8 MB · OCR",
-            "ocr-pdf",
-            2,
-            "99.4%",
-            "Pelister Cloud DOOEL invoice for dedicated compute & PostgreSQL HA cluster. AI Review Flag: Line 4 billed at 18% VAT (37,891 MKD) vs 5% preferential rate (10,525 MKD) under DDV-Art.30.",
-            "ИЗДАВАЧ: Пелистер Клауд ДООЕЛ Скопје · ЕДБ: [TAX_ID_01]\nСМЕТКА: [IBAN_04] · Фактура бр. INV-0418 · 10.12.2026\nОсновица (Наменски кластер + PostgreSQL HA): 210,509 MKD\nДДВ 18% (стандардна стапка): 37,891 MKD\nВКУПНО ЗА НАПЛАТА: 248,400 MKD",
-            "ИЗДАВАЧ: [ORG_01] [LOC_01] · ЕДБ: [TAX_ID_01]\nСМЕТКА: [IBAN_04] · Фактура бр. INV-0418 · 10.12.2026\nОсновица (Наменски кластер + PostgreSQL HA): 210,509 MKD\nДДВ 18% (стандардна стапка): 37,891 MKD\nВКУПНО ЗА НАПЛАТА: 248,400 MKD",
-            json.dumps(["[TAX_ID_01]", "[IBAN_04]"]),
-            None,
-            now - 3600,
-        ),
-        (
-            "supplier-ledger",
-            org,
-            "Supplier_Ledger_2026.csv",
-            "142 rows · MKD",
-            "csv",
-            1,
-            "100%",
-            "Q4 2026 Skopje supplier payables ledger across 4 departments (Cloud & Infrastructure, Logistics & Fleet, Legal & Advisory, Energy & Facilities).",
-            "invoice_id,vendor,dept,date,net_mkd,vat_rate,vat_mkd,total_mkd,status\nINV-0418,Pelister Cloud DOOEL,CLOUD,2026-12-10,210509,18%,37891,248400,Review Flag\nINV-0417,Vardar Logistics AD,LOGIS,2026-12-08,97627,18%,17573,115200,Verified\nINV-0416,Ohrid Legal Partners,LEGAL,2026-12-05,77966,18%,14034,92000,Verified\nINV-0415,Bitola Energy DOO,UTIL,2026-12-02,54958,18%,9892,64850,Verified",
-            "invoice_id,vendor,dept,date,net_mkd,vat_rate,vat_mkd,total_mkd,status\nINV-0418,Pelister Cloud DOOEL,CLOUD,2026-12-10,210509,18%,37891,248400,Review Flag\nINV-0417,Vardar Logistics AD,LOGIS,2026-12-08,97627,18%,17573,115200,Verified\nINV-0416,Ohrid Legal Partners,LEGAL,2026-12-05,77966,18%,14034,92000,Verified\nINV-0415,Bitola Energy DOO,UTIL,2026-12-02,54958,18%,9892,64850,Verified",
-            json.dumps(["[TAX_ID_01]", "[IBAN_04]"]),
-            None,
-            now - 3500,
-        ),
-        (
-            "ddv-schedule",
-            org,
-            "DDV_Tax_Schedule_MK.xlsx",
-            "18% / 5% rules",
-            "xlsx",
-            1,
-            "100%",
-            "Reference Macedonian VAT (ДДВ) schedule for internal review checks (verify final filings with a licensed accountant).",
-            "R12 | DDV-Art.28 | General commercial consulting & legal services | 18%\nR13 | DDV-Art.29 | Domestic freight & fleet logistics | 18%\nR14 | DDV-Art.30 | Dedicated IT infrastructure & qualifying software services | 5%\nR15 | DDV-Art.31 | Commercial electricity & municipal facilities | 18%",
-            "R12 | DDV-Art.28 | General commercial consulting & legal services | 18%\nR13 | DDV-Art.29 | Domestic freight & fleet logistics | 18%\nR14 | DDV-Art.30 | Dedicated IT infrastructure & qualifying software services | 5%\nR15 | DDV-Art.31 | Commercial electricity & municipal facilities | 18%",
-            json.dumps([]),
-            None,
-            now - 3400,
-        ),
-        (
-            "pelister-sla",
-            org,
-            "Pelister_Cloud_SLA.pdf",
-            "Indexed · 12p",
-            "pdf",
-            12,
-            "99.8%",
-            "Master SLA governing Pelister Cloud DOOEL dedicated compute and PostgreSQL HA cluster (§4.1–4.4).",
-            "§4.1 Dedicated bare-metal compute nodes hosted in Skopje Tier-III DC.\n§4.2 Managed PostgreSQL HA cluster with synchronous local replication.\n§4.4 Billing classification: Qualifying IT Infrastructure Services (reference DDV-Art.30).",
-            "§4.1 Dedicated bare-metal compute nodes hosted in Skopje Tier-III DC.\n§4.2 Managed PostgreSQL HA cluster with synchronous local replication.\n§4.4 Billing classification: Qualifying IT Infrastructure Services (reference DDV-Art.30).",
-            json.dumps(["[EMAIL_01]"]),
-            None,
-            now - 3300,
-        ),
-    ]
-    cur.executemany(
-        """
-        INSERT INTO documents
-        (id, org_id, name, meta, doc_type, pages, confidence, summary, raw_text, masked_text, masked_entities_json, file_path, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        seed_docs,
-    )
-
-    for doc in seed_docs:
-        doc_id, org_id, name, _, _, _, _, summary, _, masked_text, _, _, _ = doc
-        cur.execute(
-            """
-            INSERT INTO chunks (id, doc_id, org_id, doc_name, chunk_index, content, embedding_json)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            """,
-            (f"{doc_id}-c0", doc_id, org_id, name, 0, f"{summary}\n{masked_text}", None),
-        )
-
-    seed_invoices = [
-        (
-            "INV-0418",
-            org,
-            "Pelister Cloud DOOEL",
-            "CLOUD",
-            "Cloud & Infrastructure",
-            "10 Dec 2026",
-            210509,
-            18,
-            5,
-            37891,
-            10525,
-            248400,
-            221034,
-            27366,
-            "VAT Mismatch",
-            "INV-2026-0418.pdf",
-            "99.4%",
-            "AI Review Flag: Line 4 extracted 18% VAT (37,891 MKD) vs 5% reference (10,525 MKD) under DDV-Art.30. Confirm with accountant.",
-            now - 3000,
-        ),
-        (
-            "INV-0417",
-            org,
-            "Vardar Logistics AD",
-            "LOGIS",
-            "Logistics & Fleet",
-            "08 Dec 2026",
-            97627,
-            18,
-            18,
-            17573,
-            17573,
-            115200,
-            115200,
-            0,
-            "Verified",
-            "Supplier_Ledger_2026.csv",
-            "99.7%",
-            "18% standard rate matches reference schedule.",
-            now - 2900,
-        ),
-        (
-            "INV-0416",
-            org,
-            "Ohrid Legal Partners",
-            "LEGAL",
-            "Legal & Advisory",
-            "05 Dec 2026",
-            77966,
-            18,
-            18,
-            14034,
-            14034,
-            92000,
-            92000,
-            0,
-            "Verified",
-            "Supplier_Ledger_2026.csv",
-            "99.2%",
-            "18% standard rate matches reference schedule.",
-            now - 2800,
-        ),
-        (
-            "INV-0415",
-            org,
-            "Bitola Energy DOO",
-            "UTIL",
-            "Energy & Facilities",
-            "02 Dec 2026",
-            54958,
-            18,
-            18,
-            9892,
-            9892,
-            64850,
-            64850,
-            0,
-            "Verified",
-            "Supplier_Ledger_2026.csv",
-            "99.5%",
-            "18% standard rate matches reference schedule.",
-            now - 2700,
-        ),
-    ]
-    cur.executemany(
-        """
-        INSERT INTO invoices
-        (id, org_id, vendor, dept, dept_full, date, net, vat_rate, expected_vat_rate, vat, expected_vat, amount, revised_amount, variance, status, file, ocr_conf, review_note, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        seed_invoices,
-    )
-
-    cur.executemany(
-        """
-        INSERT INTO audit_logs (id, org_id, time, actor, extension, action, sql_query, masked_count, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        [
-            (
-                "aud-2",
-                org,
-                "12:28",
-                "Elena Kitanovska",
-                "Audit",
-                "Indexed 142 Q4 supplier records; gliner-ner masked [TAX_ID_01], [IBAN_04] before inference",
-                "SELECT id, vendor, amount, vat_rate, expected_vat_rate, variance FROM invoices WHERE status != 'Verified';",
-                4,
-                now - 2400,
-            ),
-            (
-                "aud-3",
-                org,
-                "12:12",
-                "Elena Kitanovska",
-                "Transcribe",
-                "Saved REC-084 transcript with LLM role attribution and 3 PII tokens masked",
-                None,
-                3,
-                now - 2500,
-            ),
-        ],
-    )
-
-    rec_turns = [
+def list_organizations() -> list[dict[str, Any]]:
+    conn = get_conn()
+    rows = conn.execute("SELECT * FROM organizations ORDER BY created_at ASC").fetchall()
+    conn.close()
+    return [
         {
-            "id": "t1",
-            "speaker": "Elena Kitanovska",
-            "role": "Controller · Makedonija Holding AD",
-            "time": "00:12",
-            "sec": 12,
-            "keyDecision": False,
-            "text": "Thanks for joining, Marko. We ran our Q4 supplier reconciliation for INV-0418 totaling 248,400 MKD. Our schedule flagged the 18% VAT line against DDV-Art.30.",
-        },
-        {
-            "id": "t2",
-            "speaker": "Marko Petrovski",
-            "role": "Supplier · Pelister Cloud DOOEL",
-            "time": "01:48",
-            "sec": 108,
-            "keyDecision": False,
-            "text": "Confirmed on our end—dedicated compute and PostgreSQL HA under SLA §4.1–4.4 qualify for the 5% rate. Please use our masked registry [TAX_ID_01] and [IBAN_04] on the revised credit memo.",
-        },
-        {
-            "id": "t3",
-            "speaker": "Elena Kitanovska",
-            "role": "Controller",
-            "time": "06:14",
-            "sec": 374,
-            "keyDecision": True,
-            "text": "Agreed. I will review Revision v2 in Audit for 221,034 MKD—a 27,366 MKD reduction—with our licensed accountant.",
-        },
-    ]
-    rec_actions = [
-        {
-            "id": "act-1",
-            "label": "Review INV-0418 Revision v2 (-27,366 MKD)",
-            "targetLabel": "Audit",
-            "targetExt": "audit",
+            "id": r["id"],
+            "name": r["name"],
+            "subtitle": r["subtitle"],
+            "region": r["region"],
+            "enabledExtensions": json.loads(r["enabled_extensions_json"] or '["dashboard","audit"]'),
+            "widgetConnected": bool(r["widget_connected"]),
+            "siteDomain": r["site_domain"],
         }
+        for r in rows
     ]
-    seed_txt = TRANSCRIPTS_DIR / "REC-084.txt"
-    seed_txt.write_text(
-        "\n".join(f"[{t['time']}] {t['speaker']} ({t['role']}): {t['text']}" for t in rec_turns),
-        encoding="utf-8",
-    )
-    cur.execute(
+
+
+def create_organization(name: str, site_domain: str = "") -> dict[str, Any]:
+    slug = re.sub(r"[^a-z0-9а-шѓѕјљњќџч]+", "-", name.lower()).strip("-")
+    org_id = f"org-{int(time.time() * 1000)}" if not slug else f"{slug[:24]}-{int(time.time()) % 10000}"
+    now = time.time()
+    conn = get_conn()
+    conn.execute(
         """
-        INSERT INTO recordings
-        (id, org_id, langs, status, title, duration, duration_sec, speakers, date_label, masked_count, actions_json, turns_json, file_path, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO organizations (id, name, subtitle, region, enabled_extensions_json, widget_connected, site_domain, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
-            "REC-084",
-            org,
-            "MK / EN",
-            "Transcribed",
-            "Q4 VAT Reconciliation Call — Pelister Cloud",
-            "14:22",
-            862,
-            "2 speakers",
-            "Today, 12:10",
-            3,
-            json.dumps(rec_actions),
-            json.dumps(rec_turns),
-            str(seed_txt),
-            now - 2600,
+            org_id,
+            name.strip(),
+            "Работен простор · МК",
+            "МК-СКП",
+            json.dumps(["dashboard", "audit"]),
+            0,
+            site_domain.strip(),
+            now,
         ),
     )
+    conn.execute(
+        """
+        INSERT INTO members (id, org_id, initials, name, role, region, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            f"mem-{int(time.time() * 1000)}",
+            org_id,
+            "АД",
+            "Администратор",
+            "Сопственик на просторот",
+            "МК-СКП",
+            now,
+        ),
+    )
+    conn.commit()
+    conn.close()
+    return next(o for o in list_organizations() if o["id"] == org_id)
+
+
+def update_org_extensions(org_id: str, enabled_extensions: list[str]) -> list[dict[str, Any]]:
+    conn = get_conn()
+    conn.execute(
+        "UPDATE organizations SET enabled_extensions_json = ? WHERE id = ?",
+        (json.dumps(enabled_extensions), org_id),
+    )
+    conn.commit()
+    conn.close()
+    return list_organizations()
+
+
+def add_member(org_id: str, name: str, role: str) -> dict[str, Any]:
+    parts = [p for p in name.strip().split() if p]
+    initials = "".join(p[0].upper() for p in parts[:2]) or "ЧЛ"
+    mem_id = f"mem-{int(time.time() * 1000)}"
+    conn = get_conn()
+    conn.execute(
+        """
+        INSERT INTO members (id, org_id, initials, name, role, region, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (mem_id, org_id, initials, name.strip(), role.strip() or "Член на тимот", "МК-СКП", time.time()),
+    )
+    conn.commit()
+    conn.close()
+    return {
+        "id": mem_id,
+        "orgId": org_id,
+        "initials": initials,
+        "name": name.strip(),
+        "role": role.strip() or "Член на тимот",
+        "region": "МК-СКП",
+    }
+
+
+def add_chat_message(
+    org_id: str,
+    role: str,
+    author: str,
+    text: str,
+    sql_query: str | None = None,
+    sql_result: dict[str, Any] | None = None,
+    citations: list[str] | None = None,
+    masked_count: int = 0,
+) -> dict[str, Any]:
+    now = datetime.now()
+    msg_id = f"msg-{int(time.time() * 1000)}-{role[0]}"
+    entry = {
+        "id": msg_id,
+        "role": role,
+        "author": author,
+        "time": now.strftime("%H:%M"),
+        "text": text,
+        "sql": sql_query,
+        "sqlResult": sql_result,
+        "citations": citations or [],
+        "maskedCount": masked_count,
+    }
+    conn = get_conn()
+    conn.execute(
+        """
+        INSERT INTO chat_messages
+        (id, org_id, role, author, time, text, sql_query, sql_result_json, citations_json, masked_count, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            msg_id,
+            org_id,
+            role,
+            author,
+            entry["time"],
+            text,
+            sql_query,
+            json.dumps(sql_result) if sql_result is not None else None,
+            json.dumps(citations or []),
+            masked_count,
+            time.time(),
+        ),
+    )
+    conn.commit()
+    conn.close()
+    return entry
 
 
 def add_audit_log(
@@ -461,9 +438,9 @@ def run_readonly_sql(sql: str) -> dict[str, Any]:
     """Strictly allow single SELECT queries on a read-only SQLite connection."""
     cleaned = sql.strip().rstrip(";").strip()
     if not cleaned.lower().startswith("select"):
-        raise ValueError("Only SELECT queries are permitted.")
+        raise ValueError("Дозволени се само SELECT прашања.")
     if ";" in cleaned or "--" in cleaned or "/*" in cleaned or FORBIDDEN_SQL.search(cleaned):
-        raise ValueError("Unsafe SQL construct blocked by read-only guard.")
+        raise ValueError("Небезбедна SQL команда блокирана од заштитата.")
 
     ro_uri = f"file:{DB_PATH}?mode=ro"
     conn = sqlite3.connect(ro_uri, uri=True, timeout=3.0)
@@ -478,7 +455,17 @@ def run_readonly_sql(sql: str) -> dict[str, Any]:
 
 
 def serialize_workspace_state(org_id: str) -> dict[str, Any]:
+    orgs = list_organizations()
+    if not any(o["id"] == org_id for o in orgs) and orgs:
+        org_id = orgs[0]["id"]
+
     conn = get_conn()
+    member_rows = [
+        dict(r)
+        for r in conn.execute(
+            "SELECT * FROM members WHERE org_id = ? ORDER BY created_at ASC", (org_id,)
+        ).fetchall()
+    ]
     inv_rows = [
         dict(r)
         for r in conn.execute(
@@ -491,10 +478,16 @@ def serialize_workspace_state(org_id: str) -> dict[str, Any]:
             "SELECT * FROM documents WHERE org_id = ? ORDER BY created_at DESC", (org_id,)
         ).fetchall()
     ]
+    msg_rows = [
+        dict(r)
+        for r in conn.execute(
+            "SELECT * FROM chat_messages WHERE org_id = ? ORDER BY created_at ASC LIMIT 80", (org_id,)
+        ).fetchall()
+    ]
     log_rows = [
         dict(r)
         for r in conn.execute(
-            "SELECT * FROM audit_logs WHERE org_id = ? ORDER BY created_at DESC LIMIT 40", (org_id,)
+            "SELECT * FROM audit_logs WHERE org_id = ? ORDER BY created_at DESC LIMIT 50", (org_id,)
         ).fetchall()
     ]
     rec_rows = [
@@ -505,20 +498,26 @@ def serialize_workspace_state(org_id: str) -> dict[str, Any]:
     ]
     conn.close()
 
-    # Format documents for frontend
+    members = [
+        {
+            "id": m["id"],
+            "initials": m["initials"],
+            "name": m["name"],
+            "role": m["role"],
+            "region": m["region"],
+        }
+        for m in member_rows
+    ]
+
     documents = []
     for d in doc_rows:
         masked_lines = [
             {
                 "line": f"{idx + 1:02d}",
                 "text": line,
-                "status": "flag"
-                if ("18%" in line and "INV-0418" in d["raw_text"]) or "MISMATCH" in line.upper()
-                else "masked"
-                if "[" in line and "]" in line
-                else "ok",
+                "status": "masked" if "[" in line and "]" in line else "ok",
             }
-            for idx, line in enumerate(d["masked_text"].splitlines()[:30])
+            for idx, line in enumerate(d["masked_text"].splitlines()[:40])
             if line.strip()
         ]
         documents.append(
@@ -536,63 +535,95 @@ def serialize_workspace_state(org_id: str) -> dict[str, Any]:
             }
         )
 
-    # Format invoices & compute live aggregated KPIs
+    # Compute 100% real metrics exclusively from SQLite rows (zero fake baselines)
     invoices = []
-    extra_spend_delta = 0.0
-    inv0418_revised = False
+    total_payables = 0.0
+    total_net = 0.0
+    total_vat = 0.0
+    pending_audit = 0.0
     open_flags = 0
-    pending_audit_total = 0.0
-    extra_dept_spend = {"CLOUD": 0.0, "LOGIS": 0.0, "LEGAL": 0.0, "UTIL": 0.0}
-    seed_ids = {"INV-0418", "INV-0417", "INV-0416", "INV-0415"}
+    verified_count = 0
+    categories = {"CLOUD": 0.0, "LOGIS": 0.0, "LEGAL": 0.0, "UTIL": 0.0, "OTHER": 0.0}
+    dept_stats: dict[str, dict[str, Any]] = {}
+    date_totals: dict[str, float] = {}
 
     for inv in inv_rows:
-        is_flag = inv["status"] != "Verified"
-        eff_amount = inv["amount"] if is_flag else inv["revised_amount"]
-        if inv["id"] == "INV-0418" and not is_flag:
-            inv0418_revised = True
-        if is_flag:
+        is_verified = inv["status"] == "Потврдено" or inv["status"] == "Verified"
+        status_mk = "Потврдено" if is_verified else "ДДВ проверка"
+        eff_amount = float(inv["revised_amount"] if is_verified else inv["amount"])
+        eff_vat = float(inv["expected_vat"] if is_verified else inv["vat"])
+        net_val = float(inv["net"])
+
+        total_payables += eff_amount
+        total_net += net_val
+        total_vat += eff_vat
+
+        if is_verified:
+            verified_count += 1
+        else:
             open_flags += 1
-            pending_audit_total += inv["amount"]
-        if inv["id"] not in seed_ids:
-            extra_spend_delta += eff_amount
-            dept_key = inv["dept"] if inv["dept"] in extra_dept_spend else "CLOUD"
-            extra_dept_spend[dept_key] += eff_amount
+            pending_audit += float(inv["amount"])
+
+        dept_key = inv["dept"] if inv["dept"] in categories else "OTHER"
+        categories[dept_key] += eff_amount
+        if dept_key not in dept_stats:
+            dept_stats[dept_key] = {
+                "dept": dept_key,
+                "name": DEPT_LABELS.get(dept_key, inv["dept_full"]),
+                "count": 0,
+                "net": 0.0,
+                "vat": 0.0,
+                "total": 0.0,
+                "flagged": False,
+            }
+        dept_stats[dept_key]["count"] += 1
+        dept_stats[dept_key]["net"] += net_val
+        dept_stats[dept_key]["vat"] += eff_vat
+        dept_stats[dept_key]["total"] += eff_amount
+        if not is_verified:
+            dept_stats[dept_key]["flagged"] = True
+
+        d_label = inv["date"] or "Непознато"
+        date_totals[d_label] = date_totals.get(d_label, 0.0) + eff_amount
 
         invoices.append(
             {
                 "id": inv["id"],
                 "vendor": inv["vendor"],
-                "dept": inv["dept"],
-                "deptFull": inv["dept_full"],
+                "dept": dept_key,
+                "deptFull": DEPT_LABELS.get(dept_key, inv["dept_full"]),
                 "date": inv["date"],
-                "net": inv["net"],
+                "net": round(net_val),
                 "vatRate": inv["vat_rate"],
                 "expectedVatRate": inv["expected_vat_rate"],
-                "vat": inv["vat"],
-                "expectedVat": inv["expected_vat"],
-                "amount": inv["amount"],
-                "revisedAmount": inv["revised_amount"],
-                "variance": inv["variance"],
-                "status": inv["status"],
+                "vat": round(eff_vat),
+                "expectedVat": round(float(inv["expected_vat"])),
+                "amount": round(float(inv["amount"])),
+                "revisedAmount": round(float(inv["revised_amount"])),
+                "variance": round(0 if is_verified else float(inv["variance"])),
+                "status": status_mk,
                 "file": inv["file"],
                 "ocrConf": inv["ocr_conf"],
                 "reviewNote": inv["review_note"],
             }
         )
 
-    # Compute executive metrics dynamically from baseline Q4 + SQLite updates
-    base_spend = (1482900 - 27366) if inv0418_revised else 1482900
-    operating_spend = round(base_spend + extra_spend_delta)
-    gross_revenue = 4820000
-    base_profit = (1940500 + 27366) if inv0418_revised else 1940500
-    net_profit = round(base_profit - extra_spend_delta)
-    reconciled_vat = round(((214320 - 27366) if inv0418_revised else 214320) + extra_spend_delta * 0.15)
-    total_docs_count = 138 + len(invoices)
+    timeline = [{"label": k, "spend": round(v)} for k, v in list(reversed(list(date_totals.items())))[-8:]]
 
-    cloud_spend = round(((612400 - 27366) if inv0418_revised else 612400) + extra_dept_spend["CLOUD"])
-    logis_spend = round(418200 + extra_dept_spend["LOGIS"])
-    legal_spend = round(268000 + extra_dept_spend["LEGAL"])
-    util_spend = round(184300 + extra_dept_spend["UTIL"])
+    chat_messages = [
+        {
+            "id": m["id"],
+            "role": m["role"],
+            "author": m["author"],
+            "time": m["time"],
+            "text": m["text"],
+            "sql": m["sql_query"],
+            "sqlResult": json.loads(m["sql_result_json"]) if m["sql_result_json"] else None,
+            "citations": json.loads(m["citations_json"] or "[]"),
+            "maskedCount": m["masked_count"],
+        }
+        for m in msg_rows
+    ]
 
     recordings = [
         {
@@ -628,25 +659,24 @@ def serialize_workspace_state(org_id: str) -> dict[str, Any]:
 
     return {
         "orgId": org_id,
+        "organizations": orgs,
+        "members": members,
         "documents": documents,
         "invoices": invoices,
+        "chatMessages": chat_messages,
         "auditLogs": audit_logs,
         "recordings": recordings,
         "metrics": {
-            "grossRevenue": gross_revenue,
-            "operatingSpend": operating_spend,
-            "netProfit": net_profit,
-            "operatingMargin": round((net_profit / gross_revenue) * 100, 1),
-            "reconciledVat": reconciled_vat,
+            "totalPayables": round(total_payables),
+            "totalNet": round(total_net),
+            "reconciledVat": round(total_vat),
+            "pendingAudit": round(pending_audit),
             "openFlags": open_flags,
-            "pendingAudit": round(pending_audit_total),
-            "totalInvoicesCount": total_docs_count,
-            "inv0418Revised": inv0418_revised,
-            "categories": {
-                "CLOUD": cloud_spend,
-                "LOGIS": logis_spend,
-                "LEGAL": legal_spend,
-                "UTIL": util_spend,
-            },
+            "verifiedCount": verified_count,
+            "totalInvoicesCount": len(invoices),
+            "totalDocumentsCount": len(documents),
+            "categories": {k: round(v) for k, v in categories.items()},
+            "departmentStats": list(dept_stats.values()),
+            "timeline": timeline,
         },
     }

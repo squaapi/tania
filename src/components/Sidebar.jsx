@@ -14,8 +14,9 @@ import {
   Moon,
   Plus,
   Loader2,
+  UserPlus,
 } from 'lucide-react';
-import { EXTENSIONS_META } from '../data/mockData';
+import { EXTENSIONS_META } from '../data/config';
 
 const EXT_ICONS = {
   dashboard: LayoutGrid,
@@ -44,6 +45,7 @@ export default function Sidebar({
   members,
   activeMember,
   onSelectMember,
+  onOpenAddMember,
   theme,
   onToggleTheme,
   backendLive,
@@ -56,9 +58,7 @@ export default function Sidebar({
 
   const handleFileChange = (e) => {
     const file = e.target.files?.[0];
-    if (file) {
-      onUploadFile(file);
-    }
+    if (file) onUploadFile(file);
     e.target.value = '';
   };
 
@@ -72,7 +72,7 @@ export default function Sidebar({
         onChange={handleFileChange}
       />
 
-      {/* Organization Switcher */}
+      {/* Избор на организација */}
       <div style={{ position: 'relative' }}>
         <button
           className="org-switcher-btn"
@@ -80,7 +80,7 @@ export default function Sidebar({
             setOrgMenuOpen((o) => !o);
             setMemberMenuOpen(false);
           }}
-          title="Switch organization or create workspace"
+          title="Промени организација или креирај нов простор"
         >
           <span className="brand-mark">T</span>
           <div className="org-meta">
@@ -102,7 +102,7 @@ export default function Sidebar({
                 color: 'var(--outline)',
               }}
             >
-              Organizations
+              Организации
             </div>
             {orgs.map((org) => {
               const isSelected = org.id === activeOrg.id;
@@ -118,7 +118,7 @@ export default function Sidebar({
                   <div style={{ minWidth: 0 }}>
                     <div style={{ fontWeight: 600, fontSize: '12px' }}>{org.name}</div>
                     <div style={{ fontSize: '10.5px', color: 'var(--outline)' }}>
-                      {org.enabledExtensions.length}/4 extensions
+                      {org.enabledExtensions.length}/4 екстензии
                     </div>
                   </div>
                   {isSelected && <Check size={14} style={{ color: 'var(--emerald)' }} />}
@@ -135,19 +135,18 @@ export default function Sidebar({
               style={{ fontWeight: 500, color: 'var(--on-surface-variant)' }}
             >
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                <Plus size={13} /> New Organization…
+                <Plus size={13} /> Нова организација…
               </span>
             </button>
           </div>
         )}
       </div>
 
-      {/* Scrollable Middle */}
+      {/* Екстензии и датотеки */}
       <div className="sidebar-scroll">
-        {/* Extensions */}
         <div>
           <div className="sidebar-section-header">
-            <span>Extensions</span>
+            <span>Екстензии</span>
             <span className="mono">{enabledCount}/4</span>
           </div>
           <nav className="nav-list">
@@ -165,11 +164,11 @@ export default function Sidebar({
                   <span className="nav-item-label">{ext.label}</span>
                   {!isEnabled ? (
                     <span className="pill pill-neutral" style={{ fontSize: '10px', padding: '1px 6px' }}>
-                      {ext.id === 'customer-care' ? 'Later' : 'Add'}
+                      {ext.id === 'customer-care' ? 'Фаза 2' : 'Додај'}
                     </span>
                   ) : ext.id === 'transcribe' ? (
                     <span className="pill pill-emerald" style={{ fontSize: '10px', padding: '1px 6px' }}>
-                      Live
+                      Активно
                     </span>
                   ) : null}
                 </button>
@@ -180,40 +179,61 @@ export default function Sidebar({
 
         <div className="sidebar-divider" />
 
-        {/* Shared Files */}
         <div>
           <div className="sidebar-section-header">
-            <span>Shared Files</span>
+            <span>Споделени датотеки</span>
             <button
               className="icon-btn"
               style={{ width: '22px', height: '22px' }}
               onClick={() => fileInputRef.current?.click()}
               disabled={uploadingFile}
-              title="Upload Macedonian scan, PDF, CSV, or TXT (OCR + PII Shield)"
+              title="Прикачи скенирана фактура, PDF, CSV или TXT"
             >
               {uploadingFile ? <Loader2 size={13} className="spin" /> : <FolderPlus size={14} />}
             </button>
           </div>
-          <div className="file-list">
-            {files.map((file) => (
-              <button
-                key={file.id}
-                className="file-item"
-                onClick={() => onInspectFile(file)}
-                title="Inspect indexed document, OCR text, and masked PII"
-              >
-                <FileIcon type={file.type} />
-                <div style={{ minWidth: 0 }}>
-                  <div className="file-name">{file.name}</div>
-                  <div className="file-meta">{file.meta}</div>
-                </div>
-              </button>
-            ))}
-          </div>
+
+          {files.length === 0 ? (
+            <button
+              onClick={() => fileInputRef.current?.click()}
+              disabled={uploadingFile}
+              style={{
+                width: '100%',
+                padding: '12px 10px',
+                borderRadius: 'var(--radius-md)',
+                border: '1px dashed var(--outline-variant)',
+                background: 'transparent',
+                color: 'var(--outline)',
+                fontSize: '11.5px',
+                lineHeight: '16px',
+                cursor: 'pointer',
+                textAlign: 'left',
+              }}
+            >
+              Нема прикачени датотеки. Кликни за да прикачиш PNG, PDF, CSV или TXT.
+            </button>
+          ) : (
+            <div className="file-list">
+              {files.map((file) => (
+                <button
+                  key={file.id}
+                  className="file-item"
+                  onClick={() => onInspectFile(file)}
+                  title="Прегледај OCR текст и маскирани PII податоци"
+                >
+                  <FileIcon type={file.type} />
+                  <div style={{ minWidth: 0 }}>
+                    <div className="file-name">{file.name}</div>
+                    <div className="file-meta">{file.meta}</div>
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 
-      {/* Footer User & Theme */}
+      {/* Корисник и тема */}
       <div className="sidebar-footer" style={{ position: 'relative' }}>
         <button
           className="user-btn"
@@ -221,13 +241,13 @@ export default function Sidebar({
             setMemberMenuOpen((m) => !m);
             setOrgMenuOpen(false);
           }}
-          title="Switch active team member"
+          title="Промени активен член на тимот"
         >
           <span className="avatar-circle">{activeMember.initials}</span>
           <div style={{ flex: 1, minWidth: 0 }}>
             <div className="user-name">{activeMember.name}</div>
             <div className="mono" style={{ fontSize: '9.5px', color: backendLive ? 'var(--emerald)' : 'var(--outline)' }}>
-              {backendLive ? 'VEZILKA Live · qwen4-13' : 'Offline Preview'}
+              {backendLive ? 'VEZILKA Активно · qwen4-13' : 'Сервер недостапен'}
             </div>
           </div>
           <span className="user-region">{activeMember.region}</span>
@@ -236,7 +256,7 @@ export default function Sidebar({
         <button
           className="icon-btn"
           onClick={onToggleTheme}
-          title={theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode'}
+          title={theme === 'light' ? 'Темен режим' : 'Светол режим'}
         >
           {theme === 'light' ? <Moon size={14} /> : <Sun size={14} />}
         </button>
@@ -253,7 +273,7 @@ export default function Sidebar({
                 color: 'var(--outline)',
               }}
             >
-              Team Members
+              Членови на тимот
             </div>
             {members.map((m) => (
               <button
@@ -276,6 +296,19 @@ export default function Sidebar({
                 {m.id === activeMember.id && <Check size={14} style={{ color: 'var(--emerald)' }} />}
               </button>
             ))}
+            <div style={{ height: '1px', background: 'var(--outline-variant)', margin: '5px 0' }} />
+            <button
+              className="popover-item"
+              onClick={() => {
+                setMemberMenuOpen(false);
+                onOpenAddMember();
+              }}
+              style={{ fontWeight: 500, color: 'var(--on-surface-variant)' }}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                <UserPlus size={13} /> Додај член…
+              </span>
+            </button>
           </div>
         )}
       </div>

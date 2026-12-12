@@ -1,6 +1,7 @@
 import csv
 import io
 import json
+import re
 import time
 from datetime import datetime
 from pathlib import Path
@@ -15,7 +16,7 @@ from pypdf import PdfReader
 
 from backend import db, litellm_client
 
-app = FastAPI(title="Tania — Sovereign Macedonian AI Workspace", version="1.0.0")
+app = FastAPI(title="Tania — Македонски AI Бизнис Простор", version="2.0.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -30,16 +31,30 @@ def _startup() -> None:
     db.init_db()
 
 
+class CreateOrgRequest(BaseModel):
+    name: str
+    site_domain: str = ""
+
+
+class ExtensionsUpdateRequest(BaseModel):
+    enabled_extensions: list[str]
+
+
+class CreateMemberRequest(BaseModel):
+    org_id: str
+    name: str
+    role: str = "Член на тимот"
+
+
 class ChatRequest(BaseModel):
-    org_id: str = "makedonija-holding"
-    actor: str = "Elena Kitanovska"
+    org_id: str = "glavna-organizacija"
+    actor: str = "Администратор"
     message: str
-    history: list[dict[str, str]] = []
 
 
 class ApproveRequest(BaseModel):
-    org_id: str = "makedonija-holding"
-    actor: str = "Elena Kitanovska"
+    org_id: str = "glavna-organizacija"
+    actor: str = "Администратор"
 
 
 @app.get("/api/health")
@@ -47,14 +62,37 @@ def health() -> dict[str, Any]:
     return {
         "status": "ok",
         "brand": "Tania",
+        "language": "mk",
         "model": litellm_client.QWEN_MODEL,
         "litellm_configured": litellm_client.is_configured(),
     }
 
 
 @app.get("/api/state")
-def get_state(org_id: str = "makedonija-holding") -> dict[str, Any]:
+def get_state(org_id: str = "glavna-organizacija") -> dict[str, Any]:
     return db.serialize_workspace_state(org_id)
+
+
+@app.post("/api/orgs")
+def create_org(req: CreateOrgRequest) -> dict[str, Any]:
+    if not req.name.strip():
+        raise HTTPException(status_code=400, detail="Внесете име на организација.")
+    org = db.create_organization(req.name, req.site_domain)
+    return {"ok": True, "org": org, "state": db.serialize_workspace_state(org["id"])}
+
+
+@app.patch("/api/orgs/{org_id}/extensions")
+def patch_extensions(org_id: str, req: ExtensionsUpdateRequest) -> dict[str, Any]:
+    db.update_org_extensions(org_id, req.enabled_extensions)
+    return {"ok": True, "state": db.serialize_workspace_state(org_id)}
+
+
+@app.post("/api/members")
+def create_member(req: CreateMemberRequest) -> dict[str, Any]:
+    if not req.name.strip():
+        raise HTTPException(status_code=400, detail="Внесете име на член.")
+    member = db.add_member(req.org_id, req.name, req.role)
+    return {"ok": True, "member": member, "state": db.serialize_workspace_state(req.org_id)}
 
 
 def _chunk_text(text: str, max_chars: int = 900) -> list[str]:
@@ -69,26 +107,153 @@ def _chunk_text(text: str, max_chars: int = 900) -> list[str]:
     return chunks[:12]
 
 
+def _parse_number(val: Any) -> float:
+    if isinstance(val, (int, float)):
+        return float(val)
+    s = str(val or "").replace("МКД", "").replace("MKD", "").replace("%", "").strip()
+    # Handle 100,000 or 100.000
+    s = re.sub(r"[^0-9.,\-]", "", s)
+    if s.count(",") == 1 and s.count(".") == 0 and len(s.split(",")[1]) == 3:
+        s = s.replace(",", "")
+    elif s.count(",") > 0 and s.count(".") == 0:
+        s = s.replace(",", ".")
+    else:
+        s = s.replace(",", "")
+    try:
+        return float(s)
+    except Exception:
+        return 0.0
+
+
+def _fallback_regex_invoice(text: str, filename: str) -> dict[str, Any] | None:
+    """Deterministic Macedonian/English invoice fallback when LLM is busy."""
+    if not re.search(r"(фактура|invoice|ддв|vat|основица|вкупно)", text, re.IGNORECASE):
+        return None
+    inv_m = re.search(r"(?:INV|ФАК)[-\s#]*([A-Z0-9\-]{3,16})", text, re.IGNORECASE)
+    inv_id = inv_m.group(0).replace(" ", "").upper() if inv_m else f"INV-{int(time.time()) % 10000:04d}"
+    net_m = re.search(r"(?:основица|net)[^\d]{0,18}([\d.,]+)", text, re.IGNORECASE)
+    vat_m = re.search(r"(?:ддв|vat)[^\d]{0,8}(\d{1,2})%\s*[:\-]?\s*([\d.,]+)?", text, re.IGNORECASE)
+    tot_m = re.search(r"(?:вкупно|total)[^\d]{0,18}([\d.,]+)", text, re.IGNORECASE)
+    net = _parse_number(net_m.group(1)) if net_m else 0.0
+    vat_rate = _parse_number(vat_m.group(1)) if vat_m else 18.0
+    vat = _parse_number(vat_m.group(2)) if (vat_m and vat_m.group(2)) else round(net * vat_rate / 100.0)
+    total = _parse_number(tot_m.group(1)) if tot_m else round(net + vat)
+    if total <= 0 and net <= 0:
+        return None
+    if net <= 0 and total > 0:
+        net = round(total / (1.0 + vat_rate / 100.0))
+        vat = round(total - net)
+    dept = "CLOUD" if re.search(r"(cloud|облак|софтвер|хостинг|it|ит)", text, re.IGNORECASE) else "OTHER"
+    exp_rate = 5.0 if (dept == "CLOUD" and vat_rate == 18.0) else vat_rate
+    return {
+        "is_invoice": True,
+        "invoice_id": inv_id,
+        "vendor": Path(filename).stem,
+        "dept": dept,
+        "date": datetime.now().strftime("%d.%m.%Y"),
+        "net_mkd": net,
+        "vat_rate": vat_rate,
+        "expected_vat_rate": exp_rate,
+        "vat_mkd": vat,
+        "total_mkd": total,
+        "review_note": "Автоматски извлечено од документ. Потврдете со овластен сметководител.",
+    }
+
+
+def _import_csv_invoices(csv_text: str, org_id: str, filename: str) -> list[str]:
+    """Import structured invoice rows directly if the uploaded CSV has recognizable columns."""
+    created: list[str] = []
+    try:
+        reader = csv.DictReader(io.StringIO(csv_text))
+        if not reader.fieldnames:
+            return []
+        norm_fields = {f.lower().strip(): f for f in reader.fieldnames}
+        if not any(k in norm_fields for k in ("amount", "amount_mkd", "total", "total_mkd", "вкупно", "износ")):
+            return []
+
+        conn = db.get_conn()
+        for idx, row in enumerate(reader):
+            if idx >= 50:
+                break
+            get = lambda *keys: next((row[norm_fields[k]] for k in keys if k in norm_fields and row.get(norm_fields[k])), "")
+            inv_id = str(get("invoice_id", "id", "фактура") or f"CSV-{int(time.time()) % 10000}-{idx + 1}")
+            vendor = str(get("vendor", "supplier", "добавувач") or "Добавувач (CSV)")
+            dept = str(get("dept", "department", "категорија") or "OTHER").upper()
+            if dept not in db.DEPT_LABELS:
+                dept = "OTHER"
+            date_s = str(get("date", "датум") or datetime.now().strftime("%d.%m.%Y"))
+            net = _parse_number(get("net", "net_mkd", "основица"))
+            vat_rate = _parse_number(get("vat_rate", "ддв_стапка")) or 18.0
+            vat = _parse_number(get("vat", "vat_mkd", "ддв"))
+            total = _parse_number(get("amount", "amount_mkd", "total", "total_mkd", "вкупно", "износ"))
+            if net <= 0 and total > 0:
+                net = round(total / (1.0 + vat_rate / 100.0))
+            if vat <= 0 and net > 0:
+                vat = round(net * vat_rate / 100.0)
+            if total <= 0:
+                total = round(net + vat)
+            math_diff = abs((net + vat) - total)
+            status = "ДДВ проверка" if math_diff > 5 else "Потврдено"
+            existing = conn.execute("SELECT id FROM invoices WHERE id = ?", (inv_id,)).fetchone()
+            if existing:
+                inv_id = f"{inv_id}-{idx + 1}"
+            conn.execute(
+                """
+                INSERT INTO invoices
+                (id, org_id, vendor, dept, dept_full, date, net, vat_rate, expected_vat_rate, vat, expected_vat, amount, revised_amount, variance, status, file, ocr_conf, review_note, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    inv_id,
+                    org_id,
+                    vendor,
+                    dept,
+                    db.DEPT_LABELS[dept],
+                    date_s,
+                    net,
+                    vat_rate,
+                    vat_rate,
+                    vat,
+                    vat,
+                    total,
+                    total,
+                    round(math_diff),
+                    status,
+                    filename,
+                    "100%",
+                    "Увезено од CSV табела. Потврдете го ДДВ третманот со сметководител.",
+                    time.time(),
+                ),
+            )
+            created.append(inv_id)
+        conn.commit()
+        conn.close()
+    except Exception:
+        return created
+    return created
+
+
 @app.post("/api/documents/upload")
 async def upload_document(
     file: UploadFile = File(...),
-    org_id: str = Form("makedonija-holding"),
-    actor: str = Form("Elena Kitanovska"),
+    org_id: str = Form("glavna-organizacija"),
+    actor: str = Form("Администратор"),
     extract_invoice: bool = Form(True),
 ) -> dict[str, Any]:
     raw_bytes = await file.read()
     if not raw_bytes:
-        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+        raise HTTPException(status_code=400, detail="Прикачената датотека е празна.")
     if len(raw_bytes) > 12 * 1024 * 1024:
-        raise HTTPException(status_code=400, detail="File exceeds 12 MB limit.")
+        raise HTTPException(status_code=400, detail="Датотеката надминува 12 MB.")
 
     filename = Path(file.filename or "upload.bin").name
     ext = Path(filename).suffix.lower()
+    db.ensure_dirs()
     saved_path = db.UPLOADS_DIR / f"{int(time.time())}_{filename}"
     saved_path.write_bytes(raw_bytes)
 
     extracted_text = ""
-    ocr_engine = "text"
+    ocr_engine = "текст"
     doc_type = "pdf"
     pages = 1
 
@@ -110,21 +275,19 @@ async def upload_document(
     elif ext in (".csv", ".txt", ".md", ".json"):
         extracted_text = raw_bytes.decode("utf-8", errors="replace")
         doc_type = "csv" if ext == ".csv" else "pdf"
-        ocr_engine = "parser"
+        ocr_engine = "парсер"
     else:
         raise HTTPException(
             status_code=400,
-            detail="Unsupported file type. Upload PNG, JPG, PDF, CSV, or TXT.",
+            detail="Неподдржан формат. Прикачете PNG, JPG, PDF, CSV или TXT.",
         )
 
     if not extracted_text.strip():
-        raise HTTPException(status_code=422, detail="Could not extract readable text from file.")
+        raise HTTPException(status_code=422, detail="Не можеше да се извлече читлив текст од датотеката.")
 
-    # 1. PII Shield via gliner-ner + MK regex
     masked_text, masked_entities = await litellm_client.detect_and_mask_pii(extracted_text)
     masked_tokens = [e["token"] for e in masked_entities]
 
-    # 2. Chunk & Embed with qwen3-embedding-0.6b
     text_chunks = _chunk_text(masked_text)
     embeddings: list[list[float] | None] = [None] * len(text_chunks)
     if text_chunks and litellm_client.is_configured():
@@ -139,8 +302,8 @@ async def upload_document(
     size_kb = max(1, round(len(raw_bytes) / 1024))
     meta = f"{size_kb} KB · {ocr_engine}"
     summary = (
-        f"Processed via {ocr_engine}. PII Shield masked {len(masked_tokens)} sensitive token(s) "
-        f"and indexed {len(text_chunks)} chunk(s) into workspace RAG."
+        f"Обработено преку {ocr_engine}. PII Заштитата маскираше {len(masked_tokens)} лични податоци "
+        f"и индексираше {len(text_chunks)} сегменти во архивата."
     )
 
     conn = db.get_conn()
@@ -186,99 +349,98 @@ async def upload_document(
     conn.commit()
     conn.close()
 
-    created_invoice = None
-    if extract_invoice and litellm_client.is_configured():
-        try:
-            extraction_prompt = [
-                {
-                    "role": "system",
-                    "content": (
-                        "You extract structured invoice fields from PII-masked Macedonian/English text. "
-                        "Return ONLY valid JSON with keys: is_invoice (bool), invoice_id (string), "
-                        "vendor (string), dept (one of CLOUD, LOGIS, LEGAL, UTIL), date (string), "
-                        "net_mkd (number), vat_rate (number, e.g. 18 or 5 or 0), expected_vat_rate (number), "
-                        "vat_mkd (number), total_mkd (number), review_note (string). "
-                        "All VAT flags are internal review flags only, not legal/tax advice."
-                    ),
-                },
-                {"role": "user", "content": masked_text[:4500]},
-            ]
-            raw_json = await litellm_client.chat_qwen(extraction_prompt, temperature=0.1)
-            parsed = litellm_client.extract_json_object(raw_json)
-            if parsed and parsed.get("is_invoice"):
-                inv_id = str(parsed.get("invoice_id") or f"INV-{int(time.time()) % 10000:04d}")
-                net = float(parsed.get("net_mkd") or 0)
-                vat_rate = float(parsed.get("vat_rate") or 18)
-                exp_rate = float(parsed.get("expected_vat_rate") or vat_rate)
-                vat = float(parsed.get("vat_mkd") or round(net * vat_rate / 100.0))
-                total = float(parsed.get("total_mkd") or round(net + vat))
-                if net == 0 and total > 0:
-                    net = round(total / (1.0 + vat_rate / 100.0))
-                    vat = round(total - net)
-                exp_vat = round(net * exp_rate / 100.0)
-                revised_total = round(net + exp_vat)
-                math_mismatch = abs((net + vat) - total) > 5
-                rate_mismatch = abs(vat_rate - exp_rate) > 0.1
-                status = "VAT Mismatch" if (math_mismatch or rate_mismatch) else "Verified"
-                variance = round(abs(total - revised_total))
-                dept = str(parsed.get("dept") or "CLOUD").upper()
-                dept_map = {
-                    "CLOUD": "Cloud & Infrastructure",
-                    "LOGIS": "Logistics & Fleet",
-                    "LEGAL": "Legal & Advisory",
-                    "UTIL": "Energy & Facilities",
-                }
-                if dept not in dept_map:
-                    dept = "CLOUD"
-
-                conn = db.get_conn()
-                # Avoid duplicate PK collision
-                existing = conn.execute("SELECT id FROM invoices WHERE id = ?", (inv_id,)).fetchone()
-                if existing:
-                    inv_id = f"{inv_id}-{int(time.time()) % 100}"
-                conn.execute(
-                    """
-                    INSERT INTO invoices
-                    (id, org_id, vendor, dept, dept_full, date, net, vat_rate, expected_vat_rate, vat, expected_vat, amount, revised_amount, variance, status, file, ocr_conf, review_note, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        inv_id,
-                        org_id,
-                        str(parsed.get("vendor") or "Uploaded Supplier"),
-                        dept,
-                        dept_map[dept],
-                        str(parsed.get("date") or datetime.now().strftime("%d %b %Y")),
-                        net,
-                        vat_rate,
-                        exp_rate,
-                        vat,
-                        exp_vat,
-                        total,
-                        revised_total,
-                        variance,
-                        status,
-                        filename,
-                        "99.1%",
-                        str(
-                            parsed.get("review_note")
-                            or "Extracted via VEZILKA OCR + Qwen4-13. Review flag only; confirm with accountant."
+    created_invoices: list[str] = []
+    if ext == ".csv":
+        created_invoices = _import_csv_invoices(extracted_text, org_id, filename)
+    elif extract_invoice:
+        parsed: dict[str, Any] | None = None
+        if litellm_client.is_configured():
+            try:
+                extraction_prompt = [
+                    {
+                        "role": "system",
+                        "content": (
+                            "Извлечи структурирани податоци за фактура од PII-маскиран текст на македонски или англиски. "
+                            "Врати САМО валиден JSON со клучеви: is_invoice (bool), invoice_id (string), "
+                            "vendor (string), dept (едно од CLOUD, LOGIS, LEGAL, UTIL, OTHER), date (string), "
+                            "net_mkd (number), vat_rate (number, пр. 18, 5, 0), expected_vat_rate (number), "
+                            "vat_mkd (number), total_mkd (number), review_note (кратка белешка на македонски). "
+                            "Секоја ДДВ разлика е само AI ознака за преглед, не правен или даночен совет."
                         ),
-                        time.time(),
-                    ),
-                )
-                conn.commit()
-                conn.close()
-                created_invoice = inv_id
-        except Exception:
-            pass
+                    },
+                    {"role": "user", "content": masked_text[:4500]},
+                ]
+                raw_json = await litellm_client.chat_qwen(extraction_prompt, temperature=0.1)
+                parsed = litellm_client.extract_json_object(raw_json)
+            except Exception:
+                parsed = None
+        if not parsed:
+            parsed = _fallback_regex_invoice(masked_text, filename)
 
+        if parsed and parsed.get("is_invoice"):
+            inv_id = str(parsed.get("invoice_id") or f"INV-{int(time.time()) % 10000:04d}")
+            net = _parse_number(parsed.get("net_mkd"))
+            vat_rate = _parse_number(parsed.get("vat_rate")) or 18.0
+            exp_rate = _parse_number(parsed.get("expected_vat_rate")) or vat_rate
+            vat = _parse_number(parsed.get("vat_mkd")) or round(net * vat_rate / 100.0)
+            total = _parse_number(parsed.get("total_mkd")) or round(net + vat)
+            if net <= 0 and total > 0:
+                net = round(total / (1.0 + vat_rate / 100.0))
+                vat = round(total - net)
+            exp_vat = round(net * exp_rate / 100.0)
+            revised_total = round(net + exp_vat)
+            math_mismatch = abs((net + vat) - total) > 5
+            rate_mismatch = abs(vat_rate - exp_rate) > 0.1
+            status = "ДДВ проверка" if (math_mismatch or rate_mismatch) else "Потврдено"
+            variance = round(abs(total - revised_total))
+            dept = str(parsed.get("dept") or "OTHER").upper()
+            if dept not in db.DEPT_LABELS:
+                dept = "OTHER"
+
+            conn = db.get_conn()
+            if conn.execute("SELECT id FROM invoices WHERE id = ?", (inv_id,)).fetchone():
+                inv_id = f"{inv_id}-{int(time.time()) % 100}"
+            conn.execute(
+                """
+                INSERT INTO invoices
+                (id, org_id, vendor, dept, dept_full, date, net, vat_rate, expected_vat_rate, vat, expected_vat, amount, revised_amount, variance, status, file, ocr_conf, review_note, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    inv_id,
+                    org_id,
+                    str(parsed.get("vendor") or "Прикачен добавувач"),
+                    dept,
+                    db.DEPT_LABELS[dept],
+                    str(parsed.get("date") or datetime.now().strftime("%d.%m.%Y")),
+                    net,
+                    vat_rate,
+                    exp_rate,
+                    vat,
+                    exp_vat,
+                    total,
+                    revised_total,
+                    variance,
+                    status,
+                    filename,
+                    "99.1%",
+                    str(
+                        parsed.get("review_note")
+                        or "Извлечено со VEZILKA OCR + Qwen4-13. Потврдете со овластен сметководител."
+                    ),
+                    time.time(),
+                ),
+            )
+            conn.commit()
+            conn.close()
+            created_invoices.append(inv_id)
+
+    extra_msg = f"; додадени {len(created_invoices)} фактури во Бизнис Табла" if created_invoices else ""
     db.add_audit_log(
         org_id=org_id,
         actor=actor,
-        extension="Audit",
-        action=f"Uploaded {filename} ({ocr_engine}); gliner-ner masked {len(masked_tokens)} token(s)"
-        + (f"; added invoice {created_invoice}" if created_invoice else ""),
+        extension="Ревизија",
+        action=f"Прикачен документ {filename} ({ocr_engine}); маскирани {len(masked_tokens)} PII податоци{extra_msg}",
         masked_count=len(masked_tokens),
     )
 
@@ -288,7 +450,8 @@ async def upload_document(
         "documentId": doc_id,
         "ocrEngine": ocr_engine,
         "maskedCount": len(masked_tokens),
-        "createdInvoiceId": created_invoice,
+        "createdInvoiceId": created_invoices[0] if created_invoices else None,
+        "createdInvoicesCount": len(created_invoices),
         "state": state,
     }
 
@@ -299,11 +462,11 @@ def download_anonymised(doc_id: str) -> PlainTextResponse:
     row = conn.execute("SELECT name, masked_text FROM documents WHERE id = ?", (doc_id,)).fetchone()
     conn.close()
     if not row:
-        raise HTTPException(status_code=404, detail="Document not found.")
+        raise HTTPException(status_code=404, detail="Документот не е пронајден.")
     stem = Path(row["name"]).stem
     return PlainTextResponse(
         content=row["masked_text"],
-        headers={"Content-Disposition": f'attachment; filename="{stem}_anonymised.txt"'},
+        headers={"Content-Disposition": f'attachment; filename="{stem}_anonimizirano.txt"'},
     )
 
 
@@ -313,12 +476,12 @@ def approve_invoice(invoice_id: str, body: ApproveRequest) -> dict[str, Any]:
     row = conn.execute("SELECT * FROM invoices WHERE id = ? AND org_id = ?", (invoice_id, body.org_id)).fetchone()
     if not row:
         conn.close()
-        raise HTTPException(status_code=404, detail="Invoice not found.")
+        raise HTTPException(status_code=404, detail="Фактурата не е пронајдена.")
 
     conn.execute(
         """
         UPDATE invoices
-        SET status = 'Verified', vat_rate = expected_vat_rate, vat = expected_vat, variance = 0
+        SET status = 'Потврдено', vat_rate = expected_vat_rate, vat = expected_vat, variance = 0
         WHERE id = ? AND org_id = ?
         """,
         (invoice_id, body.org_id),
@@ -330,8 +493,8 @@ def approve_invoice(invoice_id: str, body: ApproveRequest) -> dict[str, Any]:
     db.add_audit_log(
         org_id=body.org_id,
         actor=body.actor,
-        extension="Audit",
-        action=f"Approved review revision for {invoice_id} ({row['vendor']})",
+        extension="Ревизија",
+        action=f"Потврден преглед за фактура {invoice_id} ({row['vendor']})",
         sql_query=sql_ref,
         masked_count=0,
     )
@@ -339,18 +502,18 @@ def approve_invoice(invoice_id: str, body: ApproveRequest) -> dict[str, Any]:
 
 
 @app.get("/api/invoices/export.csv")
-def export_invoices_csv(org_id: str = "makedonija-holding") -> StreamingResponse:
+def export_invoices_csv(org_id: str = "glavna-organizacija") -> StreamingResponse:
     state = db.serialize_workspace_state(org_id)
     buf = io.StringIO()
     writer = csv.writer(buf)
-    writer.writerow(["invoice_id", "vendor", "dept", "date", "net_mkd", "vat_rate", "vat_mkd", "amount_mkd", "status"])
+    writer.writerow(["фактура", "добавувач", "категорија", "датум", "основица_мкд", "ддв_стапка", "ддв_мкд", "износ_мкд", "статус"])
     for inv in state["invoices"]:
-        amt = inv["revisedAmount"] if inv["status"] == "Verified" else inv["amount"]
+        amt = inv["revisedAmount"] if inv["status"] == "Потврдено" else inv["amount"]
         writer.writerow(
             [
                 inv["id"],
                 inv["vendor"],
-                inv["dept"],
+                inv["deptFull"],
                 inv["date"],
                 inv["net"],
                 f"{inv['vatRate']}%",
@@ -362,17 +525,24 @@ def export_invoices_csv(org_id: str = "makedonija-holding") -> StreamingResponse
     buf.seek(0)
     return StreamingResponse(
         iter([buf.getvalue()]),
-        media_type="text/csv",
-        headers={"Content-Disposition": 'attachment; filename="tania_business_table_q4_2026.csv"'},
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="tania_biznis_tabla.csv"'},
     )
 
 
 @app.post("/api/audit/chat")
 async def audit_chat(req: ChatRequest) -> dict[str, Any]:
-    # 1. Mask PII in the incoming prompt BEFORE qwen4-13 sees it
     masked_prompt, masked_entities = await litellm_client.detect_and_mask_pii(req.message)
 
-    # 2. Retrieve relevant workspace chunks via qwen3-embedding-0.6b
+    # Persist user message in SQLite
+    db.add_chat_message(
+        org_id=req.org_id,
+        role="user",
+        author=req.actor,
+        text=req.message,
+        masked_count=len(masked_entities),
+    )
+
     conn = db.get_conn()
     chunk_rows = [
         dict(r)
@@ -380,9 +550,16 @@ async def audit_chat(req: ChatRequest) -> dict[str, Any]:
             "SELECT id, doc_name, content, embedding_json FROM chunks WHERE org_id = ?", (req.org_id,)
         ).fetchall()
     ]
+    recent_msgs = [
+        dict(r)
+        for r in conn.execute(
+            "SELECT role, text FROM chat_messages WHERE org_id = ? ORDER BY created_at DESC LIMIT 6",
+            (req.org_id,),
+        ).fetchall()
+    ]
     conn.close()
+    recent_msgs.reverse()
 
-    # Lazily embed any unembedded seed chunks in one batch
     unembedded = [c for c in chunk_rows if not c["embedding_json"]]
     if unembedded and litellm_client.is_configured():
         try:
@@ -414,38 +591,50 @@ async def audit_chat(req: ChatRequest) -> dict[str, Any]:
 
     state_snapshot = db.serialize_workspace_state(req.org_id)
     metrics = state_snapshot["metrics"]
-    context_text = "\n\n".join(f"[{c['doc_name']}]\n{c['content'][:900]}" for c in top_chunks)
+    context_text = (
+        "\n\n".join(f"[{c['doc_name']}]\n{c['content'][:900]}" for c in top_chunks)
+        if top_chunks
+        else "(Сè уште нема прикачени документи во организацијата.)"
+    )
 
     system_prompt = (
-        "You are Tania, a sovereign Macedonian B2B financial operations and document audit assistant running on VEZILKA. "
-        "Reply in the same language the user writes in (Macedonian Cyrillic or English). "
-        "Be concise, analytical, and cite exact source filenames from the context. "
-        "Never claim legal or tax advice—frame any VAT/DDV discrepancy as an internal review flag to verify with a licensed accountant. "
-        "You have read-only access to a local SQLite table `invoices` with columns: "
+        "Ти си Tania, суверен македонски AI асистент за финансиски операции и ревизија на документи на VEZILKA. "
+        "ОДГОВАРАЈ СЕКОГАШ НА ЧИСТ МАКЕДОНСКИ ЈАЗИК (КИРИЛИЦА). "
+        "Биди прецизна, аналитична и цитирај точни имиња на датотеки од контекстот. "
+        "Никогаш не измислувај бројки или фактури што ги нема во базата или документите. "
+        "Никогаш не давај правен или даночен совет — секоја ДДВ разлика означи ја како AI ознака за преглед со овластен сметководител. "
+        "Имаш read-only пристап до локална SQLite табела `invoices` со колони: "
         "(id, org_id, vendor, dept, dept_full, date, net, vat_rate, expected_vat_rate, vat, expected_vat, amount, revised_amount, variance, status, file). "
-        "Return ONLY valid JSON with keys: "
-        "`answer` (string), `citations` (array of filenames from context), "
-        "`sql_query` (optional single SELECT query string against `invoices`, or null), "
-        "`filter_dept` (optional one of CLOUD, LOGIS, LEGAL, UTIL, or null), "
-        "`filter_status` (optional ALL, VERIFIED, or FLAGGED)."
+        "Врати САМО валиден JSON со клучеви: "
+        "`answer` (string на македонски), `citations` (листа од имиња на датотеки од контекстот), "
+        "`sql_query` (опционален единствен SELECT SQL за `invoices` со WHERE org_id = '" + req.org_id + "', или null), "
+        "`filter_dept` (опционално CLOUD, LOGIS, LEGAL, UTIL, OTHER или null), "
+        "`filter_status` (опционално ALL, VERIFIED, FLAGGED)."
     )
 
     user_context = (
-        f"Workspace metrics: Gross Revenue {metrics['grossRevenue']} MKD, Operating Spend {metrics['operatingSpend']} MKD, "
-        f"Net Profit {metrics['netProfit']} MKD, Reconciled VAT {metrics['reconciledVat']} MKD, Open Flags {metrics['openFlags']}.\n\n"
-        f"Retrieved Workspace Documents (PII Masked):\n{context_text}\n\n"
-        f"User Query (PII Masked): {masked_prompt}"
+        f"Тековни SQLite метрики за организацијата: Вкупни обврски {metrics['totalPayables']} МКД, "
+        f"Вкупна основица {metrics['totalNet']} МКД, Вкупен ДДВ {metrics['reconciledVat']} МКД, "
+        f"Фактури {metrics['totalInvoicesCount']}, Ознаки за проверка {metrics['openFlags']}, "
+        f"Прикачени документи {metrics['totalDocumentsCount']}.\n\n"
+        f"Пронајдени документи (PII маскирани):\n{context_text}\n\n"
+        f"Прашање од корисник (PII маскирано): {masked_prompt}"
     )
 
     messages = [{"role": "system", "content": system_prompt}]
-    for h in req.history[-4:]:
-        if h.get("role") in ("user", "assistant") and h.get("content"):
-            messages.append({"role": h["role"], "content": h["content"][:1200]})
+    for h in recent_msgs[:-1]:
+        messages.append({"role": h["role"], "content": h["text"][:1000]})
     messages.append({"role": "user", "content": user_context})
 
-    raw_reply = await litellm_client.chat_qwen(messages, temperature=0.2)
-    parsed = litellm_client.extract_json_object(raw_reply)
+    try:
+        raw_reply = await litellm_client.chat_qwen(messages, temperature=0.2)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"VEZILKA {litellm_client.QWEN_MODEL} е привремено зафатен ({exc}). Обидете се повторно за неколку секунди.",
+        )
 
+    parsed = litellm_client.extract_json_object(raw_reply)
     answer = (parsed.get("answer") if parsed else None) or raw_reply
     citations = (parsed.get("citations") if parsed and isinstance(parsed.get("citations"), list) else None) or [
         c["doc_name"] for c in top_chunks[:2]
@@ -463,11 +652,22 @@ async def audit_chat(req: ChatRequest) -> dict[str, Any]:
         except Exception:
             safe_sql_logged = None
 
+    db.add_chat_message(
+        org_id=req.org_id,
+        role="assistant",
+        author="Tania",
+        text=answer,
+        sql_query=safe_sql_logged,
+        sql_result=sql_result,
+        citations=citations[:4],
+        masked_count=len(masked_entities),
+    )
+
     db.add_audit_log(
         org_id=req.org_id,
         actor=req.actor,
-        extension="Audit",
-        action=f"Audit query answered via {litellm_client.QWEN_MODEL} ({len(masked_entities)} PII masked)",
+        extension="Ревизија",
+        action=f"Одговорено прашање преку {litellm_client.QWEN_MODEL} ({len(masked_entities)} PII маскирани)",
         sql_query=safe_sql_logged,
         masked_count=len(masked_entities),
     )
@@ -488,48 +688,51 @@ async def audit_chat(req: ChatRequest) -> dict[str, Any]:
 @app.post("/api/transcribe/upload")
 async def upload_transcription(
     file: UploadFile = File(...),
-    org_id: str = Form("makedonija-holding"),
-    actor: str = Form("Elena Kitanovska"),
+    org_id: str = Form("glavna-organizacija"),
+    actor: str = Form("Администратор"),
     title: str = Form(""),
 ) -> dict[str, Any]:
-    """Optional P1 Addon: Whisper ASR + gliner-ner PII Shield + qwen4-13 role attribution + file saving."""
+    """Whisper ASR + gliner-ner PII Shield + qwen4-13 role recognition + persistent file saving."""
     audio_bytes = await file.read()
     if not audio_bytes:
-        raise HTTPException(status_code=400, detail="Audio file is empty.")
+        raise HTTPException(status_code=400, detail="Аудио датотеката е празна.")
     if len(audio_bytes) > 20 * 1024 * 1024:
-        raise HTTPException(status_code=400, detail="Audio exceeds 20 MB limit.")
+        raise HTTPException(status_code=400, detail="Аудио датотеката надминува 20 MB.")
 
-    filename = Path(file.filename or "recording.wav").name
+    filename = Path(file.filename or "snimka.wav").name
     asr = await litellm_client.transcribe_audio(audio_bytes, filename, file.content_type or "audio/wav")
     raw_text = (asr.get("text") or "").strip()
     lang = str(asr.get("language") or "mk").upper()
     if not raw_text:
-        raise HTTPException(status_code=422, detail="Whisper returned an empty transcript.")
+        raise HTTPException(status_code=422, detail="Whisper врати празен транскрипт.")
 
     masked_text, masked_entities = await litellm_client.detect_and_mask_pii(raw_text)
 
-    # LLM-assisted role recognition & action extraction
     role_prompt = [
         {
             "role": "system",
             "content": (
-                "Split the following PII-masked meeting/dictation transcript into logical speaker turns with inferred roles "
-                "(e.g., Controller, Supplier, Analyst, Client, Speaker 1). Also extract 1-2 concise action items. "
-                "Return ONLY valid JSON: {\"title\": string, \"speakers_count\": number, "
+                "Подели го следниот PII-маскиран транскрипт на говорни реплики со препознаени улоги "
+                "(пр. Финансиски контролор, Добавувач, Клиент, Говорник 1) и извлечи 1-2 клучни задачи на МАКЕДОНСКИ. "
+                "Врати САМО валиден JSON: {\"title\": string, \"speakers_count\": number, "
                 "\"turns\": [{\"speaker\": string, \"role\": string, \"time\": \"00:00\", \"keyDecision\": bool, \"text\": string}], "
-                "\"actions\": [{\"label\": string, \"targetLabel\": \"Audit\", \"targetExt\": \"audit\"}]}."
+                "\"actions\": [{\"label\": string, \"targetLabel\": \"Ревизија\", \"targetExt\": \"audit\"}]}."
             ),
         },
         {"role": "user", "content": masked_text[:6000]},
     ]
-    raw_structured = await litellm_client.chat_qwen(role_prompt, temperature=0.1)
-    parsed = litellm_client.extract_json_object(raw_structured) or {}
+    parsed: dict[str, Any] = {}
+    try:
+        raw_structured = await litellm_client.chat_qwen(role_prompt, temperature=0.1)
+        parsed = litellm_client.extract_json_object(raw_structured) or {}
+    except Exception:
+        parsed = {}
 
     turns = parsed.get("turns") or [
         {
             "id": "t1",
             "speaker": actor,
-            "role": "Speaker · Whisper ASR",
+            "role": "Говорник · Whisper ASR",
             "time": "00:00",
             "sec": 0,
             "keyDecision": True,
@@ -543,21 +746,22 @@ async def upload_transcription(
         t.setdefault("keyDecision", False)
 
     actions = parsed.get("actions") or [
-        {"id": "act-1", "label": "Review transcript notes in Audit", "targetLabel": "Audit", "targetExt": "audit"}
+        {"id": "act-1", "label": "Провери ги белешките во Ревизија", "targetLabel": "Ревизија", "targetExt": "audit"}
     ]
     for idx, a in enumerate(actions):
         a.setdefault("id", f"act-{idx + 1}")
-        a.setdefault("targetLabel", "Audit")
+        a.setdefault("targetLabel", "Ревизија")
         a.setdefault("targetExt", "audit")
 
-    rec_id = f"REC-{int(time.time()) % 1000:03d}"
+    rec_id = f"СНИМ-{int(time.time()) % 1000:03d}"
     rec_title = title.strip() or parsed.get("title") or Path(filename).stem
     speakers_count = int(parsed.get("speakers_count") or len({t.get("speaker") for t in turns}) or 1)
 
+    db.ensure_dirs()
     saved_txt_path = db.TRANSCRIPTS_DIR / f"{rec_id}_{Path(filename).stem}.txt"
     saved_txt_path.write_text(
         f"{rec_id} — {rec_title} ({lang})\n"
-        f"PII Shield Masked: {len(masked_entities)} entities\n"
+        f"Маскирани PII податоци: {len(masked_entities)}\n"
         f"------------------------------------------------------------\n"
         + "\n".join(f"[{t['time']}] {t['speaker']} ({t.get('role', '')}): {t['text']}" for t in turns),
         encoding="utf-8",
@@ -574,12 +778,12 @@ async def upload_transcription(
             rec_id,
             org_id,
             lang,
-            "Transcribed",
+            "Транскрибирано",
             rec_title,
             "01:30",
             90,
-            f"{speakers_count} speaker{'s' if speakers_count != 1 else ''}",
-            "Just now",
+            f"{speakers_count} {'говорник' if speakers_count == 1 else 'говорници'}",
+            datetime.now().strftime("%d.%m.%Y %H:%M"),
             len(masked_entities),
             json.dumps(actions),
             json.dumps(turns),
@@ -593,8 +797,8 @@ async def upload_transcription(
     db.add_audit_log(
         org_id=org_id,
         actor=actor,
-        extension="Transcribe",
-        action=f"Whisper transcribed {filename} → saved {saved_txt_path.name} ({speakers_count} role(s), {len(masked_entities)} PII masked)",
+        extension="Транскрипција",
+        action=f"Whisper транскрипција на {filename} → зачувано {saved_txt_path.name} ({speakers_count} улоги, {len(masked_entities)} PII маскирани)",
         masked_count=len(masked_entities),
     )
 
@@ -612,12 +816,11 @@ def download_transcript(rec_id: str) -> FileResponse:
     row = conn.execute("SELECT file_path FROM recordings WHERE id = ?", (rec_id,)).fetchone()
     conn.close()
     if not row or not row["file_path"] or not Path(row["file_path"]).exists():
-        raise HTTPException(status_code=404, detail="Saved transcript file not found.")
+        raise HTTPException(status_code=404, detail="Зачуваната датотека не е пронајдена.")
     path = Path(row["file_path"])
     return FileResponse(path, media_type="text/plain; charset=utf-8", filename=path.name)
 
 
-# Serve built Vite React frontend if present
 DIST_DIR = Path(__file__).resolve().parent.parent / "dist"
 if (DIST_DIR / "assets").exists():
     app.mount("/assets", StaticFiles(directory=DIST_DIR / "assets"), name="assets")
@@ -626,8 +829,8 @@ if (DIST_DIR / "assets").exists():
 @app.get("/{full_path:path}")
 def serve_spa(full_path: str):
     if full_path.startswith("api/"):
-        raise HTTPException(status_code=404, detail="API endpoint not found.")
+        raise HTTPException(status_code=404, detail="API патеката не постои.")
     index_file = DIST_DIR / "index.html"
     if index_file.exists():
         return FileResponse(index_file)
-    return PlainTextResponse("Tania backend running. Build frontend with `npm run build`.", status_code=200)
+    return PlainTextResponse("Tania серверот е активен. Изградете го фронтендот со `npm run build`.", status_code=200)

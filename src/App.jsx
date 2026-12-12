@@ -1,28 +1,17 @@
 import React, { useState, useEffect } from 'react';
 import { CheckCircle2 } from 'lucide-react';
-import {
-  ORGANIZATIONS,
-  TEAM_MEMBERS,
-  EXTENSIONS_META,
-  SHARED_FILES,
-  INITIAL_INVOICES,
-  INITIAL_TICKETS,
-  INITIAL_RECORDINGS,
-  INITIAL_AUDIT_LOG,
-  formatMkd,
-} from './data/mockData';
+import { EXTENSIONS_META, formatMkd } from './data/config';
 import Sidebar from './components/Sidebar';
 import DashboardView from './components/DashboardView';
 import AuditView from './components/AuditView';
-import CustomerCareView from './components/CustomerCareView';
 import TranscribeView from './components/TranscribeView';
 import {
   NotAddedExtensionView,
   OcrScanModal,
   FileInspectModal,
   PiiAuditModal,
-  WebsiteWidgetModal,
   CreateOrgModal,
+  AddMemberModal,
 } from './components/Modals';
 
 function downloadTextFile(filename, content, mime = 'text/plain;charset=utf-8') {
@@ -37,39 +26,41 @@ function downloadTextFile(filename, content, mime = 'text/plain;charset=utf-8') 
   URL.revokeObjectURL(url);
 }
 
-const INITIAL_AUDIT_MESSAGES = [
-  {
-    id: 'init-user',
-    role: 'user',
-    author: 'Elena K.',
-    time: '12:28',
-    text: 'Reconcile Q4 Skopje supplier invoices in MKD against the DDV tax schedule and flag any VAT discrepancies.',
-  },
-  {
-    id: 'init-ai',
-    role: 'assistant',
-    showExceptionCard: true,
-    citations: ['INV-2026-0418.pdf', 'DDV_Tax_Schedule_MK.xlsx', 'Supplier_Ledger_2026.csv'],
-  },
-];
+const FALLBACK_ORG = {
+  id: 'glavna-organizacija',
+  name: 'Моја Организација',
+  subtitle: 'Работен простор · Скопје',
+  region: 'МК-СКП',
+  enabledExtensions: ['dashboard', 'audit'],
+  widgetConnected: false,
+  siteDomain: '',
+};
+
+const FALLBACK_MEMBER = {
+  id: 'member-1',
+  initials: 'АД',
+  name: 'Администратор',
+  role: 'Сопственик на просторот',
+  region: 'МК-СКП',
+};
 
 export default function App() {
-  const [theme, setTheme] = useState('light');
+  const [theme, setTheme] = useState(() => localStorage.getItem('tania_theme') || 'light');
   const [backendLive, setBackendLive] = useState(false);
-  const [orgs, setOrgs] = useState(ORGANIZATIONS);
-  const [activeOrgId, setActiveOrgId] = useState(ORGANIZATIONS[0].id);
-  const [activeMemberId, setActiveMemberId] = useState(TEAM_MEMBERS[0].id);
-  const [activeExt, setActiveExt] = useState('dashboard');
 
-  const [files, setFiles] = useState(SHARED_FILES);
-  const [invoices, setInvoices] = useState(INITIAL_INVOICES);
+  const [orgs, setOrgs] = useState([FALLBACK_ORG]);
+  const [activeOrgId, setActiveOrgId] = useState(() => localStorage.getItem('tania_org_id') || 'glavna-organizacija');
+  const [members, setMembers] = useState([FALLBACK_MEMBER]);
+  const [activeMemberId, setActiveMemberId] = useState(() => localStorage.getItem('tania_member_id') || 'member-1');
+  const [activeExt, setActiveExt] = useState(() => localStorage.getItem('tania_ext') || 'dashboard');
+
+  const [files, setFiles] = useState([]);
+  const [invoices, setInvoices] = useState([]);
   const [metrics, setMetrics] = useState(null);
-  const [auditMessages, setAuditMessages] = useState(INITIAL_AUDIT_MESSAGES);
-  const [tickets, setTickets] = useState(INITIAL_TICKETS);
-  const [selectedTicketId, setSelectedTicketId] = useState(INITIAL_TICKETS[0].id);
-  const [recordings, setRecordings] = useState(INITIAL_RECORDINGS);
-  const [selectedRecId, setSelectedRecId] = useState(INITIAL_RECORDINGS[0].id);
-  const [auditLogs, setAuditLogs] = useState(INITIAL_AUDIT_LOG);
+  const [auditMessages, setAuditMessages] = useState([]);
+  const [recordings, setRecordings] = useState([]);
+  const [selectedRecId, setSelectedRecId] = useState(null);
+  const [auditLogs, setAuditLogs] = useState([]);
 
   const [sendingChat, setSendingChat] = useState(false);
   const [uploadingFile, setUploadingFile] = useState(false);
@@ -80,24 +71,52 @@ export default function App() {
   const [ocrModalInvoice, setOcrModalInvoice] = useState(null);
   const [inspectFile, setInspectFile] = useState(null);
   const [piiModalOpen, setPiiModalOpen] = useState(false);
-  const [widgetModalOpen, setWidgetModalOpen] = useState(false);
   const [createOrgOpen, setCreateOrgOpen] = useState(false);
+  const [addMemberOpen, setAddMemberOpen] = useState(false);
   const [toast, setToast] = useState(null);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
+    localStorage.setItem('tania_theme', theme);
   }, [theme]);
+
+  useEffect(() => {
+    localStorage.setItem('tania_org_id', activeOrgId);
+  }, [activeOrgId]);
+
+  useEffect(() => {
+    localStorage.setItem('tania_member_id', activeMemberId);
+  }, [activeMemberId]);
+
+  useEffect(() => {
+    localStorage.setItem('tania_ext', activeExt);
+  }, [activeExt]);
 
   const applyServerState = (state) => {
     if (!state) return;
+    if (Array.isArray(state.organizations) && state.organizations.length > 0) {
+      setOrgs(state.organizations);
+      if (state.orgId && state.orgId !== activeOrgId) setActiveOrgId(state.orgId);
+    }
+    if (Array.isArray(state.members) && state.members.length > 0) {
+      setMembers(state.members);
+      if (!state.members.some((m) => m.id === activeMemberId)) {
+        setActiveMemberId(state.members[0].id);
+      }
+    }
     if (Array.isArray(state.documents)) setFiles(state.documents);
     if (Array.isArray(state.invoices)) setInvoices(state.invoices);
+    if (Array.isArray(state.chatMessages)) setAuditMessages(state.chatMessages);
     if (Array.isArray(state.auditLogs)) setAuditLogs(state.auditLogs);
-    if (Array.isArray(state.recordings) && state.recordings.length > 0) setRecordings(state.recordings);
+    if (Array.isArray(state.recordings)) {
+      setRecordings(state.recordings);
+      if (state.recordings.length > 0 && !selectedRecId) {
+        setSelectedRecId(state.recordings[0].id);
+      }
+    }
     if (state.metrics) setMetrics(state.metrics);
   };
 
-  // Load live backend state if FastAPI server is running
   useEffect(() => {
     let cancelled = false;
     async function bootstrap() {
@@ -126,144 +145,111 @@ export default function App() {
     setToast(msg);
     setTimeout(() => {
       setToast((curr) => (curr === msg ? null : curr));
-    }, 3400);
+    }, 3600);
   };
 
-  const activeOrg = orgs.find((o) => o.id === activeOrgId) || orgs[0];
-  const activeMember = TEAM_MEMBERS.find((m) => m.id === activeMemberId) || TEAM_MEMBERS[0];
+  const activeOrg = orgs.find((o) => o.id === activeOrgId) || orgs[0] || FALLBACK_ORG;
+  const activeMember = members.find((m) => m.id === activeMemberId) || members[0] || FALLBACK_MEMBER;
   const activeExtMeta = EXTENSIONS_META.find((e) => e.id === activeExt) || EXTENSIONS_META[0];
   const isExtEnabled = activeOrg.enabledExtensions.includes(activeExt);
 
-  const handleEnableExtension = (extId) => {
-    setOrgs((prev) =>
-      prev.map((o) =>
-        o.id === activeOrg.id && !o.enabledExtensions.includes(extId)
-          ? { ...o, enabledExtensions: [...o.enabledExtensions, extId] }
-          : o
-      )
-    );
-    const meta = EXTENSIONS_META.find((e) => e.id === extId);
-    showToast(`${meta?.label || extId} enabled for ${activeOrg.name}`);
-  };
-
-  const handleCreateOrg = (name, domain) => {
-    const id = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || `org-${Date.now()}`;
-    const newOrg = {
-      id,
-      name,
-      subtitle: 'Custom Workspace · MK-SKP',
-      region: 'MK-SKP',
-      enabledExtensions: ['dashboard', 'audit'],
-      widgetConnected: false,
-      siteDomain: domain,
-    };
-    setOrgs((prev) => [...prev, newOrg]);
-    setActiveOrgId(id);
-    setActiveExt('dashboard');
-    showToast(`Created organization "${name}"`);
-  };
-
-  const handleToggleWidgetConnect = () => {
-    setOrgs((prev) =>
-      prev.map((o) => (o.id === activeOrg.id ? { ...o, widgetConnected: !o.widgetConnected } : o))
-    );
-  };
-
-  const handleApproveRevision = async (invoiceId = 'INV-0418') => {
-    if (backendLive) {
-      try {
-        const res = await fetch(`/api/invoices/${encodeURIComponent(invoiceId)}/approve`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ org_id: activeOrg.id, actor: activeMember.name }),
-        });
-        if (res.ok) {
-          const data = await res.json();
-          applyServerState(data.state);
-          showToast(`${invoiceId} approved & synced to Dashboard`);
-          return;
-        }
-      } catch {
-        // Fallback below
+  const handleEnableExtension = async (extId) => {
+    const nextList = Array.from(new Set([...activeOrg.enabledExtensions, extId]));
+    try {
+      const res = await fetch(`/api/orgs/${encodeURIComponent(activeOrg.id)}/extensions`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled_extensions: nextList }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        applyServerState(data.state);
       }
+    } catch {
+      setOrgs((prev) =>
+        prev.map((o) => (o.id === activeOrg.id ? { ...o, enabledExtensions: nextList } : o))
+      );
     }
-    setInvoices((prev) =>
-      prev.map((i) =>
-        i.id === invoiceId ? { ...i, status: 'Verified', vatRate: i.expectedVatRate, vat: i.expectedVat, variance: 0 } : i
-      )
-    );
-    showToast(`${invoiceId} approved`);
+    const meta = EXTENSIONS_META.find((e) => e.id === extId);
+    showToast(`Екстензијата „${meta?.label || extId}“ е додадена`);
+  };
+
+  const handleCreateOrg = async (name, domain) => {
+    try {
+      const res = await fetch('/api/orgs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, site_domain: domain }),
+      });
+      if (!res.ok) throw new Error('Грешка при креирање');
+      const data = await res.json();
+      setActiveOrgId(data.org.id);
+      applyServerState(data.state);
+      setActiveExt('dashboard');
+      showToast(`Креирана организација „${name}“`);
+    } catch (err) {
+      showToast(`Неуспешно креирање: ${err.message}`);
+    }
+  };
+
+  const handleAddMember = async (name, role) => {
+    try {
+      const res = await fetch('/api/members', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ org_id: activeOrg.id, name, role }),
+      });
+      if (!res.ok) throw new Error('Грешка при додавање');
+      const data = await res.json();
+      applyServerState(data.state);
+      if (data.member?.id) setActiveMemberId(data.member.id);
+      showToast(`Додаден член „${name}“`);
+    } catch (err) {
+      showToast(`Неуспешно додавање: ${err.message}`);
+    }
+  };
+
+  const handleApproveRevision = async (invoiceId) => {
+    try {
+      const res = await fetch(`/api/invoices/${encodeURIComponent(invoiceId)}/approve`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ org_id: activeOrg.id, actor: activeMember.name }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      applyServerState(data.state);
+      showToast(`Фактурата ${invoiceId} е потврдена и зачувана`);
+    } catch (err) {
+      showToast(`Грешка при потврда: ${err.message}`);
+    }
   };
 
   const handleAuditSendMessage = async (text) => {
-    const now = new Date();
-    const time = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-    const authorShort = `${activeMember.name.split(' ')[0]} ${activeMember.name.split(' ')[1]?.[0] || ''}.`;
-
-    setAuditMessages((prev) => [
-      ...prev,
-      { id: `u-${Date.now()}`, role: 'user', author: authorShort, time, text },
-    ]);
-
-    if (backendLive) {
-      setSendingChat(true);
-      try {
-        const history = auditMessages
-          .filter((m) => m.text)
-          .slice(-4)
-          .map((m) => ({ role: m.role, content: m.text }));
-        const res = await fetch('/api/audit/chat', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            org_id: activeOrg.id,
-            actor: activeMember.name,
-            message: text,
-            history,
-          }),
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.json();
-        if (data.filterDept) setActiveDept(data.filterDept);
-        if (data.filterStatus) setStatusFilter(data.filterStatus);
-        applyServerState(data.state);
-        setAuditMessages((prev) => [
-          ...prev,
-          {
-            id: `a-${Date.now()}`,
-            role: 'assistant',
-            text: data.answer,
-            sql: data.sql,
-            sqlResult: data.sqlResult,
-            citations: data.citations || [],
-            maskedCount: data.maskedEntities?.length || 0,
-          },
-        ]);
-      } catch (err) {
-        setAuditMessages((prev) => [
-          ...prev,
-          {
-            id: `a-err-${Date.now()}`,
-            role: 'assistant',
-            text: `Live VEZILKA call failed (${err.message}). Check backend logs or retry.`,
-          },
-        ]);
-      } finally {
-        setSendingChat(false);
+    setSendingChat(true);
+    try {
+      const res = await fetch('/api/audit/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          org_id: activeOrg.id,
+          actor: activeMember.name,
+          message: text,
+        }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || `HTTP ${res.status}`);
       }
-      return;
+      const data = await res.json();
+      if (data.filterDept) setActiveDept(data.filterDept);
+      if (data.filterStatus) setStatusFilter(data.filterStatus);
+      applyServerState(data.state);
+    } catch (err) {
+      showToast(`Грешка: ${err.message}`);
+    } finally {
+      setSendingChat(false);
     }
-
-    // Offline fallback
-    setAuditMessages((prev) => [
-      ...prev,
-      {
-        id: `a-${Date.now()}`,
-        role: 'assistant',
-        text: 'Backend offline preview mode — start FastAPI (`uvicorn backend.main:app`) to query live qwen4-13 + gliner-ner.',
-        citations: ['Supplier_Ledger_2026.csv', 'DDV_Tax_Schedule_MK.xlsx'],
-      },
-    ]);
   };
 
   const handleUploadFile = async (file) => {
@@ -281,10 +267,13 @@ export default function App() {
       }
       const data = await res.json();
       applyServerState(data.state);
-      const extra = data.createdInvoiceId ? ` · Added ${data.createdInvoiceId} to Business Table` : '';
-      showToast(`Indexed ${file.name} (${data.ocrEngine}, ${data.maskedCount} PII masked)${extra}`);
+      const extra =
+        data.createdInvoicesCount > 0
+          ? ` · Додадени ${data.createdInvoicesCount} фактури во Бизнис Табла`
+          : '';
+      showToast(`Зачувано ${file.name} (${data.ocrEngine}, ${data.maskedCount} PII маскирани)${extra}`);
     } catch (err) {
-      showToast(`Upload failed: ${err.message}`);
+      showToast(`Неуспешно прикачување: ${err.message}`);
     } finally {
       setUploadingFile(false);
     }
@@ -305,107 +294,52 @@ export default function App() {
       const data = await res.json();
       applyServerState(data.state);
       if (data.recordingId) setSelectedRecId(data.recordingId);
-      showToast(`Saved ${data.savedFile} (Whisper + role attribution)`);
+      showToast(`Зачуван транскрипт ${data.savedFile}`);
     } catch (err) {
-      showToast(`Transcription failed: ${err.message}`);
+      showToast(`Неуспешна транскрипција: ${err.message}`);
     } finally {
       setUploadingAudio(false);
     }
   };
 
-  const handleInsertTicketReply = (ticketId, text) => {
-    const now = new Date();
-    const time = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-    setTickets((prev) =>
-      prev.map((t) =>
-        t.id === ticketId
-          ? {
-              ...t,
-              messages: [
-                ...t.messages,
-                {
-                  id: `reply-${Date.now()}`,
-                  sender: 'agent',
-                  author: activeMember.name,
-                  org: activeOrg.name,
-                  initials: activeMember.initials,
-                  time,
-                  text,
-                },
-              ],
-            }
-          : t
-      )
-    );
-    showToast(`Reply posted on ${ticketId}`);
-  };
-
-  const handleResolveTicket = (ticketId) => {
-    setTickets((prev) => prev.map((t) => (t.id === ticketId ? { ...t, resolved: !t.resolved } : t)));
-  };
-
-  const handleEscalateTicket = (ticketId) => {
-    setTickets((prev) => prev.map((t) => (t.id === ticketId ? { ...t, escalated: true, priority: 'High' } : t)));
-  };
-
   const handleSendRecToAudit = (rec) => {
-    setAuditMessages((prev) => [
-      ...prev,
-      {
-        id: `rec-sync-${Date.now()}`,
-        role: 'assistant',
-        text: `Synced ${rec.id} (${rec.title}): ${rec.actions.length} action item(s) with ${rec.maskedCount} PII tokens masked.`,
-        citations: ['INV-2026-0418.pdf'],
-      },
-    ]);
     setActiveExt('audit');
-    showToast(`${rec.id} synced to Audit`);
+    handleAuditSendMessage(
+      `Сумирај ги клучните одлуки и задачи од зачуваниот транскрипт ${rec.id} (${rec.title}).`
+    );
   };
 
   const handleInspectFileByName = (citationLabel) => {
     const baseName = String(citationLabel).split(' · ')[0].trim();
-    const match = files.find((f) => f.name === baseName) || files[0];
-    setInspectFile(match);
+    const match = files.find((f) => f.name === baseName);
+    if (match) setInspectFile(match);
   };
 
   const handleExportCsv = () => {
-    if (backendLive) {
-      window.location.href = `/api/invoices/export.csv?org_id=${encodeURIComponent(activeOrg.id)}`;
-      return;
-    }
-    const header = 'invoice_id,vendor,department,date,net_mkd,vat_rate,vat_mkd,amount_mkd,status\n';
-    const rows = invoices
-      .map((i) => `${i.id},"${i.vendor}",${i.dept},${i.date},${i.net},${i.vatRate}%,${i.vat},${i.amount},${i.status}`)
-      .join('\n');
-    downloadTextFile('tania_business_table_q4_2026.csv', header + rows, 'text/csv;charset=utf-8');
+    window.location.href = `/api/invoices/export.csv?org_id=${encodeURIComponent(activeOrg.id)}`;
   };
 
   const handleExportReport = () => {
-    const spend = metrics?.operatingSpend ?? 1482900;
-    const profit = metrics?.netProfit ?? 1940500;
+    const payables = metrics?.totalPayables ?? 0;
+    const net = metrics?.totalNet ?? 0;
+    const vat = metrics?.reconciledVat ?? 0;
     const content = [
-      `TANIA — Q4 2026 EXECUTIVE REPORT (${activeOrg.name})`,
-      `Generated: Sat, 12 Dec 2026 · Prepared for: ${activeMember.name}`,
+      `TANIA — ФИНАНСИСКИ И РЕВИЗИСКИ ИЗВЕШТАЈ (${activeOrg.name})`,
+      `Подготвено за: ${activeMember.name}`,
       `------------------------------------------------------------`,
-      `Gross Revenue:   4,820,000 MKD`,
-      `Operating Spend: ${formatMkd(spend)} MKD`,
-      `Net Profit:      ${formatMkd(profit)} MKD`,
-      `Note: Automated VAT flags are internal review indicators only.`,
+      `Вкупни обврски:       ${formatMkd(payables)} МКД`,
+      `Вкупна основица:      ${formatMkd(net)} МКД`,
+      `Пресметан ДДВ:        ${formatMkd(vat)} МКД`,
+      `Евидентирани фактури: ${metrics?.totalInvoicesCount ?? 0}`,
+      `Прикачени документи:  ${metrics?.totalDocumentsCount ?? 0}`,
+      `Напомена: AI ДДВ ознаките служат за преглед и потврда со сметководител.`,
     ].join('\n');
-    downloadTextFile('tania_q4_2026_report.txt', content);
-    showToast('Downloaded Q4 Executive Report');
+    downloadTextFile('tania_izvestaj.txt', content);
+    showToast('Извештајот е преземен');
   };
 
   const handleExportRecTxt = (rec) => {
-    if (backendLive && rec.savedFile) {
-      window.location.href = `/api/transcribe/${encodeURIComponent(rec.id)}/download`;
-      return;
-    }
-    const lines = [
-      `${rec.id} — ${rec.title} (${rec.langs})`,
-      ...rec.turns.map((t) => `[${t.time}] ${t.speaker} (${t.role || ''}): ${t.text}`),
-    ];
-    downloadTextFile(`${rec.id.toLowerCase()}_transcript.txt`, lines.join('\n'));
+    window.location.href = `/api/transcribe/${encodeURIComponent(rec.id)}/download`;
   };
 
   return (
@@ -413,7 +347,11 @@ export default function App() {
       <Sidebar
         orgs={orgs}
         activeOrg={activeOrg}
-        onSelectOrg={(id) => setActiveOrgId(id)}
+        onSelectOrg={(id) => {
+          setActiveOrgId(id);
+          setActiveDept(null);
+          setStatusFilter('ALL');
+        }}
         onOpenCreateOrg={() => setCreateOrgOpen(true)}
         activeExt={activeExt}
         onSelectExt={setActiveExt}
@@ -421,9 +359,10 @@ export default function App() {
         onInspectFile={setInspectFile}
         onUploadFile={handleUploadFile}
         uploadingFile={uploadingFile}
-        members={TEAM_MEMBERS}
+        members={members}
         activeMember={activeMember}
         onSelectMember={setActiveMemberId}
+        onOpenAddMember={() => setAddMemberOpen(true)}
         theme={theme}
         onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
         backendLive={backendLive}
@@ -437,6 +376,7 @@ export default function App() {
         />
       ) : activeExt === 'dashboard' ? (
         <DashboardView
+          activeOrg={activeOrg}
           activeMember={activeMember}
           invoices={invoices}
           metrics={metrics}
@@ -447,7 +387,6 @@ export default function App() {
         />
       ) : activeExt === 'audit' ? (
         <AuditView
-          activeMember={activeMember}
           invoices={invoices}
           metrics={metrics}
           messages={auditMessages}
@@ -460,25 +399,10 @@ export default function App() {
           setStatusFilter={setStatusFilter}
           onSendMessage={handleAuditSendMessage}
           onUploadFile={handleUploadFile}
-          onApproveRevision={handleApproveRevision}
           onInspectScan={setOcrModalInvoice}
           onInspectFileByName={handleInspectFileByName}
           onOpenPiiAudit={() => setPiiModalOpen(true)}
           onExportCsv={handleExportCsv}
-        />
-      ) : activeExt === 'customer-care' ? (
-        <CustomerCareView
-          activeOrg={activeOrg}
-          tickets={tickets}
-          selectedTicketId={selectedTicketId}
-          onSelectTicket={setSelectedTicketId}
-          onInsertReply={handleInsertTicketReply}
-          onResolveTicket={handleResolveTicket}
-          onEscalateTicket={handleEscalateTicket}
-          onOpenPiiAudit={() => setPiiModalOpen(true)}
-          onInspectFileByName={handleInspectFileByName}
-          onJumpToAudit={() => setActiveExt('audit')}
-          onOpenWidgetModal={() => setWidgetModalOpen(true)}
         />
       ) : (
         <TranscribeView
@@ -489,10 +413,7 @@ export default function App() {
           uploadingAudio={uploadingAudio}
           onExportTxt={handleExportRecTxt}
           onSendToAudit={handleSendRecToAudit}
-          onActionNavigate={(act) => {
-            if (act.ticketId) setSelectedTicketId(act.ticketId);
-            setActiveExt(act.targetExt);
-          }}
+          onActionNavigate={(act) => setActiveExt(act.targetExt || 'audit')}
           onOpenPiiAudit={() => setPiiModalOpen(true)}
         />
       )}
@@ -504,14 +425,8 @@ export default function App() {
       />
       <FileInspectModal file={inspectFile} onClose={() => setInspectFile(null)} />
       {piiModalOpen && <PiiAuditModal logs={auditLogs} onClose={() => setPiiModalOpen(false)} />}
-      {widgetModalOpen && (
-        <WebsiteWidgetModal
-          org={activeOrg}
-          onToggleConnect={handleToggleWidgetConnect}
-          onClose={() => setWidgetModalOpen(false)}
-        />
-      )}
       {createOrgOpen && <CreateOrgModal onCreate={handleCreateOrg} onClose={() => setCreateOrgOpen(false)} />}
+      {addMemberOpen && <AddMemberModal onAdd={handleAddMember} onClose={() => setAddMemberOpen(false)} />}
 
       {toast && (
         <div className="toast">
