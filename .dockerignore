@@ -1,0 +1,11 @@
+node_modules
+dist
+.venv
+.git
+.env
+.env.*
+.stack-data
+design-screenshots
+__pycache__
+*.pyc
+.DS_Store

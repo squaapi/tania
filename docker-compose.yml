@@ -1,0 +1,17 @@
+services:
+  web:
+    build: .
+    cpus: 1.5
+    mem_limit: 1536m
+    environment:
+      - LITELLM_BASE_URL=${LITELLM_BASE_URL:-https://litellm.vezilka.ai/v1}
+      - LITELLM_API_KEY=${LITELLM_API_KEY}
+      - QWEN_MODEL=${QWEN_MODEL:-qwen4-13}
+      - DATA_DIR=/app/.stack-data
+    volumes:
+      - ./.stack-data:/app/.stack-data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
