@@ -338,6 +338,91 @@ def add_member(org_id: str, name: str, role: str) -> dict[str, Any]:
     }
 
 
+def delete_organization(org_id: str) -> tuple[bool, str]:
+    conn = get_conn()
+    count = conn.execute("SELECT COUNT(*) FROM organizations").fetchone()[0]
+    if count <= 1:
+        conn.close()
+        return False, "Мора да постои барем една организација."
+    row = conn.execute("SELECT name FROM organizations WHERE id = ?", (org_id,)).fetchone()
+    if not row:
+        conn.close()
+        return False, "Организацијата не е пронајдена."
+    org_name = str(row["name"])
+    for doc in conn.execute("SELECT file_path FROM documents WHERE org_id = ?", (org_id,)).fetchall():
+        if doc["file_path"]:
+            Path(doc["file_path"]).unlink(missing_ok=True)
+    for rec in conn.execute("SELECT file_path FROM recordings WHERE org_id = ?", (org_id,)).fetchall():
+        if rec["file_path"]:
+            Path(rec["file_path"]).unlink(missing_ok=True)
+    for tbl in ("chunks", "documents", "invoices", "chat_messages", "audit_logs", "recordings", "members"):
+        conn.execute(f"DELETE FROM {tbl} WHERE org_id = ?", (org_id,))
+    conn.execute("DELETE FROM organizations WHERE id = ?", (org_id,))
+    conn.commit()
+    conn.close()
+    return True, org_name
+
+
+def delete_member(member_id: str, org_id: str) -> tuple[bool, str]:
+    conn = get_conn()
+    count = conn.execute("SELECT COUNT(*) FROM members WHERE org_id = ?", (org_id,)).fetchone()[0]
+    if count <= 1:
+        conn.close()
+        return False, "Организацијата мора да има барем еден член."
+    row = conn.execute(
+        "SELECT name FROM members WHERE id = ? AND org_id = ?", (member_id, org_id)
+    ).fetchone()
+    if not row:
+        conn.close()
+        return False, "Членот не е пронајден."
+    member_name = str(row["name"])
+    conn.execute("DELETE FROM members WHERE id = ? AND org_id = ?", (member_id, org_id))
+    conn.commit()
+    conn.close()
+    return True, member_name
+
+
+def delete_recording(rec_id: str, org_id: str) -> str | None:
+    conn = get_conn()
+    row = conn.execute(
+        "SELECT title, file_path FROM recordings WHERE id = ? AND org_id = ?", (rec_id, org_id)
+    ).fetchone()
+    if not row:
+        conn.close()
+        return None
+    if row["file_path"]:
+        Path(row["file_path"]).unlink(missing_ok=True)
+    conn.execute("DELETE FROM recordings WHERE id = ? AND org_id = ?", (rec_id, org_id))
+    conn.commit()
+    conn.close()
+    return str(row["title"])
+
+
+def toggle_recording_action(rec_id: str, action_id: str, org_id: str) -> bool:
+    conn = get_conn()
+    row = conn.execute(
+        "SELECT actions_json FROM recordings WHERE id = ? AND org_id = ?", (rec_id, org_id)
+    ).fetchone()
+    if not row:
+        conn.close()
+        return False
+    actions = json.loads(row["actions_json"] or "[]")
+    found = False
+    for a in actions:
+        if a.get("id") == action_id:
+            a["done"] = not bool(a.get("done", False))
+            found = True
+            break
+    if found:
+        conn.execute(
+            "UPDATE recordings SET actions_json = ? WHERE id = ? AND org_id = ?",
+            (json.dumps(actions), rec_id, org_id),
+        )
+        conn.commit()
+    conn.close()
+    return found
+
+
 def delete_document(doc_id: str, org_id: str) -> str | None:
     conn = get_conn()
     row = conn.execute(
@@ -693,24 +778,38 @@ def serialize_workspace_state(org_id: str) -> dict[str, Any]:
         for m in msg_rows
     ]
 
-    recordings = [
-        {
-            "id": r["id"],
-            "langs": r["langs"],
-            "status": r["status"],
-            "title": r["title"],
-            "duration": r["duration"],
-            "durationSec": r["duration_sec"],
-            "initialSec": 0,
-            "speakers": r["speakers"],
-            "dateLabel": r["date_label"],
-            "maskedCount": r["masked_count"],
-            "actions": json.loads(r["actions_json"] or "[]"),
-            "turns": json.loads(r["turns_json"] or "[]"),
-            "savedFile": Path(r["file_path"]).name if r["file_path"] else None,
-        }
-        for r in rec_rows
-    ]
+    recordings = []
+    synced_tasks = []
+    for r in rec_rows:
+        acts = json.loads(r["actions_json"] or "[]")
+        recordings.append(
+            {
+                "id": r["id"],
+                "langs": r["langs"],
+                "status": r["status"],
+                "title": r["title"],
+                "duration": r["duration"],
+                "durationSec": r["duration_sec"],
+                "initialSec": 0,
+                "speakers": r["speakers"],
+                "dateLabel": r["date_label"],
+                "maskedCount": r["masked_count"],
+                "actions": acts,
+                "turns": json.loads(r["turns_json"] or "[]"),
+                "savedFile": Path(r["file_path"]).name if r["file_path"] else None,
+            }
+        )
+        for a in acts:
+            synced_tasks.append(
+                {
+                    "id": a.get("id"),
+                    "recId": r["id"],
+                    "recTitle": r["title"],
+                    "label": a.get("label", ""),
+                    "done": bool(a.get("done", False)),
+                    "dateLabel": r["date_label"],
+                }
+            )
 
     audit_logs = [
         {
@@ -734,6 +833,7 @@ def serialize_workspace_state(org_id: str) -> dict[str, Any]:
         "chatMessages": chat_messages,
         "auditLogs": audit_logs,
         "recordings": recordings,
+        "syncedTasks": synced_tasks,
         "metrics": {
             "totalPayables": round(total_payables),
             "totalNet": round(total_net),

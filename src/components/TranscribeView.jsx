@@ -9,6 +9,7 @@ import {
   Loader2,
   FileText,
   Mic,
+  Trash2,
 } from 'lucide-react';
 import { formatTime } from '../data/config';
 
@@ -39,6 +40,7 @@ export default function TranscribeView({
   uploadingAudio,
   onExportTxt,
   onSendToAudit,
+  onDeleteRecording,
   onActionNavigate,
   onOpenPiiAudit,
 }) {
@@ -203,6 +205,16 @@ export default function TranscribeView({
                 </button>
               </div>
               <div className="topbar-right">
+                {onDeleteRecording && (
+                  <button
+                    className="icon-btn"
+                    style={{ color: 'var(--error)' }}
+                    onClick={() => onDeleteRecording(activeRec.id)}
+                    title="Избриши зачуван транскрипт"
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                )}
                 <button className="btn" onClick={() => onExportTxt(activeRec)}>
                   <Download size={13} />
                   <span>Преземи зачуван TXT</span>
@@ -276,50 +288,66 @@ export default function TranscribeView({
               </div>
 
               <div className="card" style={{ overflow: 'hidden' }}>
-                {activeRec.turns.map((turn, idx) => {
-                  const nextSec = activeRec.turns[idx + 1]?.sec ?? activeRec.durationSec + 1;
-                  const isActiveTurn = currentSec >= turn.sec && currentSec < nextSec;
-                  return (
-                    <div
-                      key={turn.id}
-                      className={`transcript-turn ${isActiveTurn ? 'active-turn' : ''}`}
-                      onClick={() => setCurrentSec(turn.sec)}
-                      style={{ cursor: 'pointer' }}
-                    >
+                {(() => {
+                  const speakerPalette = ['var(--primary)', 'var(--emerald)', 'var(--amber)', 'var(--secondary)'];
+                  const speakerOrder = [];
+                  return activeRec.turns.map((turn, idx) => {
+                    const spKey = String(turn.speaker || 'Говорник 1');
+                    if (!speakerOrder.includes(spKey)) speakerOrder.push(spKey);
+                    const dotColor = speakerPalette[speakerOrder.indexOf(spKey) % speakerPalette.length];
+                    const nextSec = activeRec.turns[idx + 1]?.sec ?? activeRec.durationSec + 1;
+                    const isActiveTurn = currentSec >= turn.sec && currentSec < nextSec;
+                    return (
                       <div
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          gap: '10px',
-                          marginBottom: '6px',
-                        }}
+                        key={turn.id}
+                        className={`transcript-turn ${isActiveTurn ? 'active-turn' : ''}`}
+                        onClick={() => setCurrentSec(turn.sec)}
+                        style={{ cursor: 'pointer', borderLeft: `3px solid ${dotColor}` }}
                       >
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                          <span className="display" style={{ fontSize: '13.5px', fontWeight: 600 }}>
-                            {turn.speaker}
+                        <div
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: '10px',
+                            marginBottom: '6px',
+                          }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                            <span
+                              style={{
+                                width: '8px',
+                                height: '8px',
+                                borderRadius: '9999px',
+                                background: dotColor,
+                                display: 'inline-block',
+                              }}
+                            />
+                            <span className="display" style={{ fontSize: '13.5px', fontWeight: 600 }}>
+                              {turn.speaker}
+                            </span>
+                            {turn.role && (
+                              <span className="pill pill-neutral" style={{ fontSize: '10.5px', padding: '1px 7px' }}>
+                                {turn.role}
+                              </span>
+                            )}
+                            {turn.keyDecision && (
+                              <span className="pill pill-amber" style={{ fontSize: '10.5px', padding: '1px 7px' }}>
+                                Клучна одлука
+                              </span>
+                            )}
+                          </div>
+                          <span className="mono" style={{ fontSize: '11px', color: 'var(--outline)' }}>
+                            {turn.time}
                           </span>
-                          {turn.role && (
-                            <span className="pill pill-neutral" style={{ fontSize: '10.5px', padding: '1px 7px' }}>
-                              {turn.role}
-                            </span>
-                          )}
-                          {turn.keyDecision && (
-                            <span className="pill pill-amber" style={{ fontSize: '10.5px', padding: '1px 7px' }}>
-                              Клучна одлука
-                            </span>
-                          )}
                         </div>
-                        <span className="mono" style={{ fontSize: '11px', color: 'var(--outline)' }}>
-                          {turn.time}
-                        </span>
+                        <p style={{ margin: 0, fontSize: '13.5px', lineHeight: '22px', color: 'var(--on-surface)' }}>
+                          {renderTextWithPiiTokens(turn.text, onOpenPiiAudit)}
+                        </p>
                       </div>
-                      <p style={{ margin: 0, fontSize: '13.5px', lineHeight: '22px', color: 'var(--on-surface)' }}>
-                        {renderTextWithPiiTokens(turn.text, onOpenPiiAudit)}
-                      </p>
-                    </div>
-                  );
-                })}
+                    );
+                  });
+                })()}
               </div>
             </div>
           </section>

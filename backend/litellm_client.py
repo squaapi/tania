@@ -388,8 +388,17 @@ async def chat_qwen(messages: list[dict[str, str]], temperature: float = 0.2) ->
 
 async def transcribe_audio(audio_bytes: bytes, filename: str, content_type: str) -> dict[str, Any]:
     files = {"file": (filename, audio_bytes, content_type or "audio/wav")}
-    data = {"model": "whisper"}
-    return await _post_multipart("whisper", "/audio/transcriptions", files=files, data=data, timeout=120.0)
+    data = {"model": "whisper", "response_format": "verbose_json"}
+    try:
+        return await _post_multipart("whisper", "/audio/transcriptions", files=files, data=data, timeout=120.0)
+    except Exception:
+        return await _post_multipart(
+            "whisper",
+            "/audio/transcriptions",
+            files={"file": (filename, audio_bytes, content_type or "audio/wav")},
+            data={"model": "whisper"},
+            timeout=120.0,
+        )
 
 
 def extract_json_object(raw: str) -> dict[str, Any] | None:

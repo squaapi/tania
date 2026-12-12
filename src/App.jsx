@@ -59,6 +59,7 @@ export default function App() {
   const [metrics, setMetrics] = useState(null);
   const [auditMessages, setAuditMessages] = useState([]);
   const [recordings, setRecordings] = useState([]);
+  const [syncedTasks, setSyncedTasks] = useState([]);
   const [selectedRecId, setSelectedRecId] = useState(null);
   const [auditLogs, setAuditLogs] = useState([]);
 
@@ -110,10 +111,13 @@ export default function App() {
     if (Array.isArray(state.auditLogs)) setAuditLogs(state.auditLogs);
     if (Array.isArray(state.recordings)) {
       setRecordings(state.recordings);
-      if (state.recordings.length > 0 && !selectedRecId) {
+      if (state.recordings.length > 0 && !state.recordings.some((r) => r.id === selectedRecId)) {
         setSelectedRecId(state.recordings[0].id);
+      } else if (state.recordings.length === 0) {
+        setSelectedRecId(null);
       }
     }
+    if (Array.isArray(state.syncedTasks)) setSyncedTasks(state.syncedTasks);
     if (state.metrics) setMetrics(state.metrics);
   };
 
@@ -189,6 +193,69 @@ export default function App() {
       showToast(`Креирана организација „${name}“`);
     } catch (err) {
       showToast(`Неуспешно креирање: ${err.message}`);
+    }
+  };
+
+  const handleDeleteOrg = async (orgId) => {
+    try {
+      const res = await fetch(`/api/orgs/${encodeURIComponent(orgId)}`, { method: 'DELETE' });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || `HTTP ${res.status}`);
+      }
+      const data = await res.json();
+      setActiveOrgId(data.state.orgId);
+      applyServerState(data.state);
+      showToast(`Избришана организација „${data.deletedName}“`);
+    } catch (err) {
+      showToast(`Грешка: ${err.message}`);
+    }
+  };
+
+  const handleDeleteMember = async (memberId) => {
+    try {
+      const res = await fetch(
+        `/api/members/${encodeURIComponent(memberId)}?org_id=${encodeURIComponent(activeOrg.id)}`,
+        { method: 'DELETE' }
+      );
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || `HTTP ${res.status}`);
+      }
+      const data = await res.json();
+      applyServerState(data.state);
+      showToast(`Избришан член „${data.deletedName}“`);
+    } catch (err) {
+      showToast(`Грешка: ${err.message}`);
+    }
+  };
+
+  const handleDeleteRecording = async (recId) => {
+    try {
+      const res = await fetch(
+        `/api/transcribe/${encodeURIComponent(recId)}?org_id=${encodeURIComponent(activeOrg.id)}&actor=${encodeURIComponent(activeMember.name)}`,
+        { method: 'DELETE' }
+      );
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      applyServerState(data.state);
+      showToast(`Избришан транскрипт ${recId}`);
+    } catch (err) {
+      showToast(`Грешка: ${err.message}`);
+    }
+  };
+
+  const handleToggleTask = async (recId, actionId) => {
+    try {
+      const res = await fetch(
+        `/api/transcribe/${encodeURIComponent(recId)}/actions/${encodeURIComponent(actionId)}/toggle?org_id=${encodeURIComponent(activeOrg.id)}`,
+        { method: 'POST' }
+      );
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      applyServerState(data.state);
+    } catch (err) {
+      showToast(`Грешка: ${err.message}`);
     }
   };
 
@@ -411,6 +478,7 @@ export default function App() {
           setStatusFilter('ALL');
         }}
         onOpenCreateOrg={() => setCreateOrgOpen(true)}
+        onDeleteOrg={handleDeleteOrg}
         activeExt={activeExt}
         onSelectExt={setActiveExt}
         files={files}
@@ -421,6 +489,7 @@ export default function App() {
         activeMember={activeMember}
         onSelectMember={setActiveMemberId}
         onOpenAddMember={() => setAddMemberOpen(true)}
+        onDeleteMember={handleDeleteMember}
         theme={theme}
         onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
         backendLive={backendLive}
@@ -446,6 +515,9 @@ export default function App() {
       ) : activeExt === 'audit' ? (
         <AuditView
           invoices={invoices}
+          files={files}
+          syncedTasks={syncedTasks}
+          auditLogs={auditLogs}
           metrics={metrics}
           messages={auditMessages}
           sendingChat={sendingChat}
@@ -458,7 +530,10 @@ export default function App() {
           onSendMessage={handleAuditSendMessage}
           onClearChat={handleClearChat}
           onUploadFile={handleUploadFile}
+          onApproveRevision={handleApproveRevision}
+          onToggleTask={handleToggleTask}
           onInspectScan={setOcrModalInvoice}
+          onInspectFile={setInspectFile}
           onInspectFileByName={handleInspectFileByName}
           onOpenPiiAudit={() => setPiiModalOpen(true)}
           onExportCsv={handleExportCsv}
@@ -472,6 +547,7 @@ export default function App() {
           uploadingAudio={uploadingAudio}
           onExportTxt={handleExportRecTxt}
           onSendToAudit={handleSendRecToAudit}
+          onDeleteRecording={handleDeleteRecording}
           onActionNavigate={(act) => setActiveExt(act.targetExt || 'audit')}
           onOpenPiiAudit={() => setPiiModalOpen(true)}
         />

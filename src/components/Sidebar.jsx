@@ -15,6 +15,7 @@ import {
   Plus,
   Loader2,
   UserPlus,
+  Trash2,
 } from 'lucide-react';
 import { EXTENSIONS_META } from '../data/config';
 
@@ -36,6 +37,7 @@ export default function Sidebar({
   activeOrg,
   onSelectOrg,
   onOpenCreateOrg,
+  onDeleteOrg,
   activeExt,
   onSelectExt,
   files,
@@ -46,12 +48,14 @@ export default function Sidebar({
   activeMember,
   onSelectMember,
   onOpenAddMember,
+  onDeleteMember,
   theme,
   onToggleTheme,
   backendLive,
 }) {
   const [orgMenuOpen, setOrgMenuOpen] = useState(false);
   const [memberMenuOpen, setMemberMenuOpen] = useState(false);
+  const [confirmDeleteOrgId, setConfirmDeleteOrgId] = useState(null);
   const fileInputRef = useRef(null);
 
   const enabledCount = activeOrg.enabledExtensions.length;
@@ -80,8 +84,9 @@ export default function Sidebar({
           onClick={() => {
             setOrgMenuOpen((o) => !o);
             setMemberMenuOpen(false);
+            setConfirmDeleteOrgId(null);
           }}
-          title="Промени организација или креирај нов простор"
+          title="Промени, креирај или избриши организација"
         >
           <span className="brand-mark">T</span>
           <div className="org-meta">
@@ -107,23 +112,68 @@ export default function Sidebar({
             </div>
             {orgs.map((org) => {
               const isSelected = org.id === activeOrg.id;
+              const isConfirming = confirmDeleteOrgId === org.id;
               return (
-                <button
+                <div
                   key={org.id}
-                  className="popover-item"
-                  onClick={() => {
-                    onSelectOrg(org.id);
-                    setOrgMenuOpen(false);
-                  }}
+                  style={{ display: 'flex', alignItems: 'center', gap: '4px', paddingRight: '4px' }}
                 >
-                  <div style={{ minWidth: 0 }}>
-                    <div style={{ fontWeight: 600, fontSize: '12px' }}>{org.name}</div>
-                    <div style={{ fontSize: '10.5px', color: 'var(--outline)' }}>
-                      {org.enabledExtensions.length}/4 екстензии
+                  <button
+                    className="popover-item"
+                    style={{ flex: 1, minWidth: 0 }}
+                    onClick={() => {
+                      onSelectOrg(org.id);
+                      setOrgMenuOpen(false);
+                      setConfirmDeleteOrgId(null);
+                    }}
+                  >
+                    <div style={{ minWidth: 0 }}>
+                      <div
+                        style={{
+                          fontWeight: 600,
+                          fontSize: '12px',
+                          whiteSpace: 'nowrap',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                        }}
+                      >
+                        {org.name}
+                      </div>
+                      <div style={{ fontSize: '10.5px', color: 'var(--outline)' }}>
+                        {org.enabledExtensions.length}/4 екстензии
+                      </div>
                     </div>
-                  </div>
-                  {isSelected && <Check size={14} style={{ color: 'var(--emerald)' }} />}
-                </button>
+                    {isSelected && <Check size={14} style={{ color: 'var(--emerald)', flexShrink: 0 }} />}
+                  </button>
+
+                  {orgs.length > 1 && (
+                    <button
+                      className="icon-btn"
+                      style={{
+                        width: isConfirming ? 'auto' : '24px',
+                        height: '24px',
+                        padding: isConfirming ? '0 6px' : 0,
+                        fontSize: '10px',
+                        fontWeight: 600,
+                        color: 'var(--error)',
+                        background: isConfirming ? 'var(--error-container)' : 'transparent',
+                      }}
+                      title="Избриши организација"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (isConfirming) {
+                          onDeleteOrg(org.id);
+                          setConfirmDeleteOrgId(null);
+                          setOrgMenuOpen(false);
+                        } else {
+                          setConfirmDeleteOrgId(org.id);
+                        }
+                      }}
+                    >
+                      {isConfirming ? 'Потврди?' : <Trash2 size={12} />}
+                    </button>
+                  )}
+                </div>
               );
             })}
             <div style={{ height: '1px', background: 'var(--outline-variant)', margin: '5px 0' }} />
@@ -131,6 +181,7 @@ export default function Sidebar({
               className="popover-item"
               onClick={() => {
                 setOrgMenuOpen(false);
+                setConfirmDeleteOrgId(null);
                 onOpenCreateOrg();
               }}
               style={{ fontWeight: 500, color: 'var(--on-surface-variant)' }}
@@ -242,7 +293,7 @@ export default function Sidebar({
             setMemberMenuOpen((m) => !m);
             setOrgMenuOpen(false);
           }}
-          title="Промени активен член на тимот"
+          title="Промени, додај или избриши член на тимот"
         >
           <span className="avatar-circle">{activeMember.initials}</span>
           <div style={{ flex: 1, minWidth: 0 }}>
@@ -277,25 +328,54 @@ export default function Sidebar({
               Членови на тимот
             </div>
             {members.map((m) => (
-              <button
+              <div
                 key={m.id}
-                className="popover-item"
-                onClick={() => {
-                  onSelectMember(m.id);
-                  setMemberMenuOpen(false);
-                }}
+                style={{ display: 'flex', alignItems: 'center', gap: '4px', paddingRight: '4px' }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <span className="avatar-circle" style={{ width: '22px', height: '22px', fontSize: '9.5px' }}>
-                    {m.initials}
-                  </span>
-                  <div>
-                    <div style={{ fontWeight: 600, fontSize: '12px' }}>{m.name}</div>
-                    <div style={{ fontSize: '10.5px', color: 'var(--outline)' }}>{m.role}</div>
+                <button
+                  className="popover-item"
+                  style={{ flex: 1, minWidth: 0 }}
+                  onClick={() => {
+                    onSelectMember(m.id);
+                    setMemberMenuOpen(false);
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+                    <span className="avatar-circle" style={{ width: '22px', height: '22px', fontSize: '9.5px' }}>
+                      {m.initials}
+                    </span>
+                    <div style={{ minWidth: 0 }}>
+                      <div
+                        style={{
+                          fontWeight: 600,
+                          fontSize: '12px',
+                          whiteSpace: 'nowrap',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                        }}
+                      >
+                        {m.name}
+                      </div>
+                      <div style={{ fontSize: '10.5px', color: 'var(--outline)' }}>{m.role}</div>
+                    </div>
                   </div>
-                </div>
-                {m.id === activeMember.id && <Check size={14} style={{ color: 'var(--emerald)' }} />}
-              </button>
+                  {m.id === activeMember.id && <Check size={14} style={{ color: 'var(--emerald)', flexShrink: 0 }} />}
+                </button>
+
+                {members.length > 1 && (
+                  <button
+                    className="icon-btn"
+                    style={{ width: '24px', height: '24px', color: 'var(--error)' }}
+                    title={`Избриши член ${m.name}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onDeleteMember(m.id);
+                    }}
+                  >
+                    <Trash2 size={12} />
+                  </button>
+                )}
+              </div>
             ))}
             <div style={{ height: '1px', background: 'var(--outline-variant)', margin: '5px 0' }} />
             <button

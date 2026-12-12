@@ -88,6 +88,16 @@ def create_org(req: CreateOrgRequest) -> dict[str, Any]:
     return {"ok": True, "org": org, "state": db.serialize_workspace_state(org["id"])}
 
 
+@app.delete("/api/orgs/{org_id}")
+def delete_org(org_id: str) -> dict[str, Any]:
+    ok, msg = db.delete_organization(org_id)
+    if not ok:
+        raise HTTPException(status_code=400, detail=msg)
+    remaining = db.list_organizations()
+    next_org_id = remaining[0]["id"] if remaining else "glavna-organizacija"
+    return {"ok": True, "deletedName": msg, "state": db.serialize_workspace_state(next_org_id)}
+
+
 @app.patch("/api/orgs/{org_id}/extensions")
 def patch_extensions(org_id: str, req: ExtensionsUpdateRequest) -> dict[str, Any]:
     db.update_org_extensions(org_id, req.enabled_extensions)
@@ -100,6 +110,14 @@ def create_member(req: CreateMemberRequest) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="Внесете име на член.")
     member = db.add_member(req.org_id, req.name, req.role)
     return {"ok": True, "member": member, "state": db.serialize_workspace_state(req.org_id)}
+
+
+@app.delete("/api/members/{member_id}")
+def delete_member_route(member_id: str, org_id: str = "glavna-organizacija") -> dict[str, Any]:
+    ok, msg = db.delete_member(member_id, org_id)
+    if not ok:
+        raise HTTPException(status_code=400, detail=msg)
+    return {"ok": True, "deletedName": msg, "state": db.serialize_workspace_state(org_id)}
 
 
 @app.delete("/api/documents/{doc_id}")
@@ -849,24 +867,55 @@ async def upload_transcription(
     if not raw_text:
         raise HTTPException(status_code=422, detail="Whisper врати празен транскрипт.")
 
-    masked_text, masked_entities = await litellm_client.detect_and_mask_pii(raw_text)
+    raw_segments = asr.get("segments") or []
+    real_duration = float(asr.get("duration") or 0)
+    if real_duration <= 0 and raw_segments:
+        real_duration = float(raw_segments[-1].get("end") or 0)
+    duration_sec = max(5, round(real_duration)) if real_duration > 0 else max(15, round(len(raw_text.split()) * 0.45))
+    duration_str = f"{duration_sec // 60:02d}:{duration_sec % 60:02d}"
+
+    # Build timestamped segment transcript so qwen4-13 sees real pauses & turn boundaries
+    if raw_segments:
+        seg_lines = []
+        prev_end = 0.0
+        for s in raw_segments:
+            st = float(s.get("start") or 0.0)
+            en = float(s.get("end") or st)
+            st_fmt = f"{int(st) // 60:02d}:{int(st) % 60:02d}"
+            gap = st - prev_end
+            gap_note = f" (пауза {gap:.1f}s)" if gap >= 0.7 else ""
+            seg_txt = str(s.get("text") or "").strip()
+            if seg_txt:
+                seg_lines.append(f"[{st_fmt}]{gap_note} {seg_txt}")
+            prev_end = en
+        structured_source = "\n".join(seg_lines)
+    else:
+        structured_source = raw_text
+
+    masked_text, masked_entities = await litellm_client.detect_and_mask_pii(structured_source)
 
     role_prompt = [
         {
             "role": "system",
             "content": (
-                "Подели го следниот PII-маскиран транскрипт на говорни реплики со препознаени улоги "
-                "(пр. Финансиски контролор, Добавувач, Клиент, Говорник 1) и извлечи 1-2 клучни задачи на МАКЕДОНСКИ. "
-                "Врати САМО валиден JSON: {\"title\": string, \"speakers_count\": number, "
-                "\"turns\": [{\"speaker\": string, \"role\": string, \"time\": \"00:00\", \"keyDecision\": bool, \"text\": string}], "
-                "\"actions\": [{\"label\": string, \"targetLabel\": \"Ревизија\", \"targetExt\": \"audit\"}]}."
+                "Ти си експерт за дијаризација и анализа на деловни состаноци на македонски јазик. "
+                "Внимателно анализирај го PII-маскираниот транскрипт (со временски ознаки и паузи) и РАЗДВОЈ ГИ СИТЕ РАЗЛИЧНИ ГОВОРНИЦИ.\n"
+                "КРИТИЧНИ ПРАВИЛА ЗА ПРЕПОЗНАВАЊЕ ГОВОРНИЦИ:\n"
+                "1. Секогаш кога еден говорник му се обраќа или го прозива друго лице (пр. '[PERSON_01], ќе те замолам да не известиш...', 'Повели [PERSON_02]', 'Што мислиш ти?'), СЛЕДНАТА реплика што одговара на тоа прашање МОРА да биде од ДРУГ говорник (пр. 'Говорник 2 ([PERSON_01])'), НИКОГАШ истиот 'Говорник 1'!\n"
+                "2. Следи промена на тема, поздрав, одговор на прашање, промена на заменки ('јас', 'нашиот тим') и паузи меѓу сегментите за да препознаеш кога зборува Говорник 1, Говорник 2, Говорник 3 итн.\n"
+                "3. Додели соодветна реална деловна улога на секој говорник (пр. 'Водител / Менаџер', 'Финансиски аналитичар', 'Сметководител', 'Оперативен директор', 'Добавувач').\n"
+                "4. Насловот (`title`), улогите и задачите МОРА да бидат напишани СТРОГО НА МАКЕДОНСКА КИРИЛИЦА (без латиница).\n"
+                "5. Зачувај ги точните временски ознаки (`time` во формат MM:SS и `sec` како број секунди) од влезните сегменти.\n"
+                "Врати САМО валиден JSON:\n"
+                "{\"title\": string, \"turns\": [{\"speaker\": string, \"role\": string, \"time\": \"MM:SS\", \"sec\": number, \"keyDecision\": bool, \"text\": string}], "
+                "\"actions\": [{\"label\": string, \"targetLabel\": \"Ревизија\", \"targetExt\": \"audit\"}]}"
             ),
         },
-        {"role": "user", "content": masked_text[:6000]},
+        {"role": "user", "content": masked_text[:7000]},
     ]
     parsed: dict[str, Any] = {}
     try:
-        raw_structured = await litellm_client.chat_qwen(role_prompt, temperature=0.1)
+        raw_structured = await litellm_client.chat_qwen(role_prompt, temperature=0.15)
         parsed = litellm_client.extract_json_object(raw_structured) or {}
     except Exception:
         parsed = {}
@@ -874,7 +923,7 @@ async def upload_transcription(
     turns = parsed.get("turns") or [
         {
             "id": "t1",
-            "speaker": actor,
+            "speaker": "Говорник 1",
             "role": "Говорник · Whisper ASR",
             "time": "00:00",
             "sec": 0,
@@ -884,27 +933,37 @@ async def upload_transcription(
     ]
     for idx, t in enumerate(turns):
         t.setdefault("id", f"t-{idx + 1}")
-        t.setdefault("sec", idx * 25)
-        t.setdefault("time", f"00:{min(59, idx * 25):02d}")
+        sec_val = t.get("sec")
+        if sec_val is None and isinstance(t.get("time"), str) and ":" in t["time"]:
+            try:
+                mm, ss = t["time"].split(":", 1)
+                sec_val = int(mm) * 60 + int(ss)
+            except Exception:
+                sec_val = idx * max(5, duration_sec // max(1, len(turns)))
+        sec_int = max(0, int(sec_val or 0))
+        t["sec"] = sec_int
+        t["time"] = f"{sec_int // 60:02d}:{sec_int % 60:02d}"
         t.setdefault("keyDecision", False)
 
     actions = parsed.get("actions") or [
         {"id": "act-1", "label": "Провери ги белешките во Ревизија", "targetLabel": "Ревизија", "targetExt": "audit"}
     ]
     for idx, a in enumerate(actions):
-        a.setdefault("id", f"act-{idx + 1}")
+        a["id"] = f"act-{int(time.time() * 1000) % 100000}-{idx + 1}"
         a.setdefault("targetLabel", "Ревизија")
         a.setdefault("targetExt", "audit")
+        a.setdefault("done", False)
 
     rec_id = f"СНИМ-{int(time.time()) % 1000:03d}"
     rec_title = title.strip() or parsed.get("title") or Path(filename).stem
-    speakers_count = int(parsed.get("speakers_count") or len({t.get("speaker") for t in turns}) or 1)
+    distinct_speakers = {str(t.get("speaker") or "").strip().lower() for t in turns if t.get("speaker")}
+    speakers_count = max(1, len(distinct_speakers))
 
     db.ensure_dirs()
     saved_txt_path = db.TRANSCRIPTS_DIR / f"{rec_id}_{Path(filename).stem}.txt"
     saved_txt_path.write_text(
         f"{rec_id} — {rec_title} ({lang})\n"
-        f"Маскирани PII податоци: {len(masked_entities)}\n"
+        f"Времетраење: {duration_str} | Говорници: {speakers_count} | Маскирани PII: {len(masked_entities)}\n"
         f"------------------------------------------------------------\n"
         + "\n".join(f"[{t['time']}] {t['speaker']} ({t.get('role', '')}): {t['text']}" for t in turns),
         encoding="utf-8",
@@ -923,8 +982,8 @@ async def upload_transcription(
             lang,
             "Транскрибирано",
             rec_title,
-            "01:30",
-            90,
+            duration_str,
+            duration_sec,
             f"{speakers_count} {'говорник' if speakers_count == 1 else 'говорници'}",
             datetime.now().strftime("%d.%m.%Y %H:%M"),
             len(masked_entities),
@@ -941,16 +1000,34 @@ async def upload_transcription(
         org_id=org_id,
         actor=actor,
         extension="Транскрипција",
-        action=f"Whisper транскрипција на {filename} → зачувано {saved_txt_path.name} ({speakers_count} улоги, {len(masked_entities)} PII маскирани)",
+        action=f"Whisper транскрипција на {filename} → зачувано {saved_txt_path.name} ({speakers_count} говорници, {len(masked_entities)} PII маскирани)",
         masked_count=len(masked_entities),
     )
 
     return {
         "ok": True,
         "recordingId": rec_id,
+        "speakersCount": speakers_count,
         "savedFile": saved_txt_path.name,
         "state": db.serialize_workspace_state(org_id),
     }
+
+
+@app.delete("/api/transcribe/{rec_id}")
+def delete_recording_route(rec_id: str, org_id: str = "glavna-organizacija", actor: str = "Администратор") -> dict[str, Any]:
+    deleted_title = db.delete_recording(rec_id, org_id)
+    if not deleted_title:
+        raise HTTPException(status_code=404, detail="Снимката не е пронајдена.")
+    db.add_audit_log(org_id=org_id, actor=actor, extension="Транскрипција", action=f"Избришан транскрипт {rec_id} ({deleted_title})")
+    return {"ok": True, "state": db.serialize_workspace_state(org_id)}
+
+
+@app.post("/api/transcribe/{rec_id}/actions/{action_id}/toggle")
+def toggle_task_route(rec_id: str, action_id: str, org_id: str = "glavna-organizacija") -> dict[str, Any]:
+    ok = db.toggle_recording_action(rec_id, action_id, org_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Задачата не е пронајдена.")
+    return {"ok": True, "state": db.serialize_workspace_state(org_id)}
 
 
 @app.get("/api/transcribe/{rec_id}/download")
