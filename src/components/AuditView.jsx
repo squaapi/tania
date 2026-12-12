@@ -20,10 +20,44 @@ import {
 } from 'lucide-react';
 import { formatMkd, DEPT_LABELS, pluralMk } from '../data/config';
 import { SpendTimelineChart, CategoryBarsChart } from './Charts';
+import MarkdownMessage from './MarkdownMessage';
+
+const SQL_COL_LABELS = {
+  id: 'Фактура',
+  vendor: 'Добавувач',
+  dept: 'Категорија',
+  dept_full: 'Категорија',
+  date: 'Датум',
+  net: 'Основица (МКД)',
+  vat_rate: 'ДДВ %',
+  expected_vat_rate: 'Реф. ДДВ %',
+  vat: 'ДДВ (МКД)',
+  expected_vat: 'Реф. ДДВ (МКД)',
+  amount: 'Износ (МКД)',
+  revised_amount: 'Коригирано (МКД)',
+  variance: 'Разлика (МКД)',
+  status: 'Статус',
+  file: 'Датотека',
+};
+
+function formatSqlCell(col, val) {
+  if (val === null || val === undefined) return '—';
+  const c = String(col).toLowerCase();
+  if (['net', 'vat', 'expected_vat', 'amount', 'revised_amount', 'variance'].includes(c) || c.includes('sum') || c.includes('total')) {
+    const num = Number(val);
+    if (!Number.isNaN(num)) return formatMkd(num);
+  }
+  if (c === 'vat_rate' || c === 'expected_vat_rate') {
+    const num = Number(val);
+    if (!Number.isNaN(num)) return `${num}%`;
+  }
+  if (c === 'dept' && DEPT_LABELS[val]) return DEPT_LABELS[val];
+  return String(val);
+}
 
 const QUICK_PROMPTS = [
   'Сумирај ги сите прикачени документи со цитати',
-  'Направи SELECT SQL преглед на фактурите по категорија',
+  'Направи преглед на фактурите по категорија',
   'Кои фактури имаат ознака за ДДВ проверка?',
   'Прикажи ги вкупните трошоци и ДДВ во МКД',
 ];
@@ -278,41 +312,38 @@ export default function AuditView({
                       )}
                     </div>
 
-                    <div className="ai-body" style={{ whiteSpace: 'pre-wrap' }}>
-                      {msg.text}
+                    <div className="ai-body">
+                      <MarkdownMessage text={msg.text} onOpenPiiAudit={onOpenPiiAudit} />
                     </div>
 
-                    {msg.sql && (
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                        <div className="code-block" style={{ fontSize: '11px' }}>
-                          {msg.sql}
-                        </div>
-                        {msg.sqlResult && msg.sqlResult.rows?.length > 0 && (
-                          <div className="card" style={{ overflowX: 'auto' }}>
-                            <table className="swiss-table" style={{ fontSize: '11px' }}>
-                              <thead>
-                                <tr>
-                                  {msg.sqlResult.columns.map((col) => (
-                                    <th key={col} style={{ padding: '6px 10px' }}>
-                                      {col}
-                                    </th>
-                                  ))}
-                                </tr>
-                              </thead>
-                              <tbody>
-                                {msg.sqlResult.rows.slice(0, 8).map((row, rIdx) => (
-                                  <tr key={rIdx}>
-                                    {msg.sqlResult.columns.map((col) => (
-                                      <td key={col} className="mono" style={{ padding: '6px 10px', fontSize: '11px' }}>
-                                        {String(row[col] ?? '')}
-                                      </td>
-                                    ))}
-                                  </tr>
+                    {msg.sqlResult && msg.sqlResult.rows?.length > 0 && (
+                      <div className="card" style={{ overflowX: 'auto' }}>
+                        <table className="swiss-table" style={{ fontSize: '11.5px' }}>
+                          <thead>
+                            <tr>
+                              {msg.sqlResult.columns.map((col) => (
+                                <th key={col} style={{ padding: '7px 10px', whiteSpace: 'nowrap' }}>
+                                  {SQL_COL_LABELS[String(col).toLowerCase()] || col}
+                                </th>
+                              ))}
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {msg.sqlResult.rows.slice(0, 10).map((row, rIdx) => (
+                              <tr key={rIdx}>
+                                {msg.sqlResult.columns.map((col) => (
+                                  <td
+                                    key={col}
+                                    className="tabular"
+                                    style={{ padding: '7px 10px', fontSize: '11.5px', whiteSpace: col === 'vendor' ? 'normal' : 'nowrap' }}
+                                  >
+                                    {formatSqlCell(col, row[col])}
+                                  </td>
                                 ))}
-                              </tbody>
-                            </table>
-                          </div>
-                        )}
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
                       </div>
                     )}
 
@@ -379,7 +410,7 @@ export default function AuditView({
                 value={input}
                 disabled={sendingChat}
                 onChange={(e) => setInput(e.target.value)}
-                placeholder="Прашај за документи, ДДВ или SQL…"
+                placeholder="Прашај за документи, фактури или ДДВ…"
               />
               <button
                 type="submit"

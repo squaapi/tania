@@ -1247,7 +1247,8 @@ async def audit_chat(req: ChatRequest) -> dict[str, Any]:
         "Имаш read-only пристап до табелата `invoices` (изолирана за тековната организација) со колони: "
         "(id, vendor, dept, dept_full, date, net, vat_rate, expected_vat_rate, vat, expected_vat, amount, revised_amount, variance, status, file). "
         "Врати САМО валиден JSON со клучеви: "
-        "`answer` (краток и директен string на македонски, под 65 зборови), `citations` (листа имиња на датотеки), "
+        "`answer` (краток и чист Markdown на македонски — користи **болдирано** и кратки `- ` точки, под 65 зборови, БЕЗ SQL код во текстот), "
+        "`citations` (листа имиња на датотеки), "
         "`sql_query` (опционален SELECT SQL за `invoices`, или null), "
         "`filter_dept` (опционално CLOUD, LOGIS, LEGAL, UTIL, OTHER или null), "
         "`filter_status` (опционално ALL, VERIFIED, FLAGGED)."
@@ -1276,7 +1277,10 @@ async def audit_chat(req: ChatRequest) -> dict[str, Any]:
         )
 
     parsed = litellm_client.extract_json_object(raw_reply)
-    answer = (parsed.get("answer") if parsed else None) or raw_reply
+    raw_answer = (parsed.get("answer") if parsed else None) or raw_reply
+    answer = re.sub(r"<think>[\s\S]*?</think>", "", str(raw_answer), flags=re.IGNORECASE)
+    answer = re.sub(r"```sql[\s\S]*?```", "", answer, flags=re.IGNORECASE)
+    answer = re.sub(r"\n{3,}", "\n\n", answer).strip()
     citations = (parsed.get("citations") if parsed and isinstance(parsed.get("citations"), list) else None) or [
         c["doc_name"] for c in top_chunks[:2]
     ]
