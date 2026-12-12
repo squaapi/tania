@@ -7,6 +7,7 @@ import {
   FileText,
   Lock,
   Download,
+  Trash2,
 } from 'lucide-react';
 import { formatMkd } from '../data/config';
 
@@ -71,7 +72,7 @@ export function NotAddedExtensionView({ extension, org, onEnable }) {
   );
 }
 
-export function OcrScanModal({ invoice, onClose, onApproveRevision }) {
+export function OcrScanModal({ invoice, onClose, onApproveRevision, onDeleteInvoice }) {
   if (!invoice) return null;
   const isFlag = invoice.status !== 'Потврдено';
 
@@ -152,6 +153,18 @@ export function OcrScanModal({ invoice, onClose, onApproveRevision }) {
             AI ознака за преглед — потврдете со овластен сметководител
           </span>
           <div style={{ display: 'flex', gap: '8px' }}>
+            {onDeleteInvoice && (
+              <button
+                className="btn btn-sm"
+                style={{ color: 'var(--error)' }}
+                onClick={() => {
+                  onDeleteInvoice(invoice.id);
+                  onClose();
+                }}
+              >
+                <Trash2 size={12} /> Избриши
+              </button>
+            )}
             <button className="btn" onClick={onClose}>
               Затвори
             </button>
@@ -173,7 +186,7 @@ export function OcrScanModal({ invoice, onClose, onApproveRevision }) {
   );
 }
 
-export function FileInspectModal({ file, onClose }) {
+export function FileInspectModal({ file, onClose, onDeleteDocument }) {
   if (!file) return null;
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -229,6 +242,18 @@ export function FileInspectModal({ file, onClose }) {
             Зачувано во SQLite (.stack-data)
           </span>
           <div style={{ display: 'flex', gap: '8px' }}>
+            {onDeleteDocument && (
+              <button
+                className="btn btn-sm"
+                style={{ color: 'var(--error)' }}
+                onClick={() => {
+                  onDeleteDocument(file.id);
+                  onClose();
+                }}
+              >
+                <Trash2 size={12} /> Избриши
+              </button>
+            )}
             {file.hasDownload && (
               <a
                 className="btn btn-sm"

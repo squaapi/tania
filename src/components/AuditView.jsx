@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ShieldCheck,
   Download,
@@ -11,6 +11,7 @@ import {
   AlertTriangle,
   Upload,
   Loader2,
+  Trash2,
 } from 'lucide-react';
 import { formatMkd } from '../data/config';
 import { SpendTimelineChart, CategoryBarsChart } from './Charts';
@@ -34,6 +35,7 @@ export default function AuditView({
   statusFilter,
   setStatusFilter,
   onSendMessage,
+  onClearChat,
   onUploadFile,
   onInspectScan,
   onInspectFileByName,
@@ -43,6 +45,11 @@ export default function AuditView({
   const [input, setInput] = useState('');
   const [selectedInvoiceId, setSelectedInvoiceId] = useState(null);
   const fileInputRef = useRef(null);
+  const chatEndRef = useRef(null);
+
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages.length, sendingChat]);
 
   const totalPayables = metrics?.totalPayables ?? 0;
   const reconciledVat = metrics?.reconciledVat ?? 0;
@@ -78,8 +85,8 @@ export default function AuditView({
   };
 
   const handleFileChange = (e) => {
-    const file = e.target.files?.[0];
-    if (file) onUploadFile(file);
+    const selected = Array.from(e.target.files || []);
+    if (selected.length > 0) onUploadFile(selected);
     e.target.value = '';
   };
 
@@ -88,6 +95,7 @@ export default function AuditView({
       <input
         ref={fileInputRef}
         type="file"
+        multiple
         accept=".png,.jpg,.jpeg,.webp,.pdf,.csv,.txt,.md"
         style={{ display: 'none' }}
         onChange={handleFileChange}
@@ -101,6 +109,11 @@ export default function AuditView({
               <span className="topbar-title">Ревизија на документи и ДДВ</span>
             </div>
             <div className="topbar-right">
+              {messages.length > 0 && (
+                <button className="icon-btn" onClick={onClearChat} title="Исчисти историја на разговор">
+                  <Trash2 size={14} />
+                </button>
+              )}
               <button className="shield-pill" onClick={onOpenPiiAudit}>
                 <ShieldCheck size={14} />
                 <span>PII Заштита · gliner-ner</span>
@@ -235,6 +248,7 @@ export default function AuditView({
                 </div>
               </div>
             )}
+            <div ref={chatEndRef} />
           </div>
 
           <div className="quick-prompts">

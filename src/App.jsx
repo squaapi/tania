@@ -252,30 +252,88 @@ export default function App() {
     }
   };
 
-  const handleUploadFile = async (file) => {
+  const handleUploadFile = async (inputFiles) => {
+    const list = Array.isArray(inputFiles) ? inputFiles : [inputFiles];
     setUploadingFile(true);
+    let okCount = 0;
+    let totalInvs = 0;
     try {
-      const form = new FormData();
-      form.append('file', file);
-      form.append('org_id', activeOrg.id);
-      form.append('actor', activeMember.name);
-      form.append('extract_invoice', 'true');
-      const res = await fetch('/api/documents/upload', { method: 'POST', body: form });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err.detail || `HTTP ${res.status}`);
+      for (const file of list) {
+        if (file.size > 12 * 1024 * 1024) {
+          showToast(`Датотеката ${file.name} надминува 12 MB.`);
+          continue;
+        }
+        const form = new FormData();
+        form.append('file', file);
+        form.append('org_id', activeOrg.id);
+        form.append('actor', activeMember.name);
+        form.append('extract_invoice', 'true');
+        const res = await fetch('/api/documents/upload', { method: 'POST', body: form });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(`${file.name}: ${err.detail || `HTTP ${res.status}`}`);
+        }
+        const data = await res.json();
+        applyServerState(data.state);
+        okCount += 1;
+        totalInvs += data.createdInvoicesCount || 0;
       }
-      const data = await res.json();
-      applyServerState(data.state);
-      const extra =
-        data.createdInvoicesCount > 0
-          ? ` · Додадени ${data.createdInvoicesCount} фактури во Бизнис Табла`
-          : '';
-      showToast(`Зачувано ${file.name} (${data.ocrEngine}, ${data.maskedCount} PII маскирани)${extra}`);
+      if (okCount > 0) {
+        const extra = totalInvs > 0 ? ` · Додадени ${totalInvs} фактури во Бизнис Табла` : '';
+        showToast(
+          okCount === 1
+            ? `Зачувано ${list[0].name}${extra}`
+            : `Зачувани ${okCount} датотеки${extra}`
+        );
+      }
     } catch (err) {
       showToast(`Неуспешно прикачување: ${err.message}`);
     } finally {
       setUploadingFile(false);
+    }
+  };
+
+  const handleDeleteDocument = async (docId) => {
+    try {
+      const res = await fetch(
+        `/api/documents/${encodeURIComponent(docId)}?org_id=${encodeURIComponent(activeOrg.id)}&actor=${encodeURIComponent(activeMember.name)}`,
+        { method: 'DELETE' }
+      );
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      applyServerState(data.state);
+      showToast('Документот е избришан');
+    } catch (err) {
+      showToast(`Грешка при бришење: ${err.message}`);
+    }
+  };
+
+  const handleDeleteInvoice = async (invoiceId) => {
+    try {
+      const res = await fetch(
+        `/api/invoices/${encodeURIComponent(invoiceId)}?org_id=${encodeURIComponent(activeOrg.id)}&actor=${encodeURIComponent(activeMember.name)}`,
+        { method: 'DELETE' }
+      );
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      applyServerState(data.state);
+      showToast(`Фактурата ${invoiceId} е избришана`);
+    } catch (err) {
+      showToast(`Грешка при бришење: ${err.message}`);
+    }
+  };
+
+  const handleClearChat = async () => {
+    try {
+      const res = await fetch(`/api/audit/chat?org_id=${encodeURIComponent(activeOrg.id)}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      applyServerState(data.state);
+      showToast('Историјата на разговор е исчистена');
+    } catch (err) {
+      showToast(`Грешка: ${err.message}`);
     }
   };
 
@@ -398,6 +456,7 @@ export default function App() {
           statusFilter={statusFilter}
           setStatusFilter={setStatusFilter}
           onSendMessage={handleAuditSendMessage}
+          onClearChat={handleClearChat}
           onUploadFile={handleUploadFile}
           onInspectScan={setOcrModalInvoice}
           onInspectFileByName={handleInspectFileByName}
@@ -422,8 +481,13 @@ export default function App() {
         invoice={ocrModalInvoice}
         onClose={() => setOcrModalInvoice(null)}
         onApproveRevision={handleApproveRevision}
+        onDeleteInvoice={handleDeleteInvoice}
       />
-      <FileInspectModal file={inspectFile} onClose={() => setInspectFile(null)} />
+      <FileInspectModal
+        file={inspectFile}
+        onClose={() => setInspectFile(null)}
+        onDeleteDocument={handleDeleteDocument}
+      />
       {piiModalOpen && <PiiAuditModal logs={auditLogs} onClose={() => setPiiModalOpen(false)} />}
       {createOrgOpen && <CreateOrgModal onCreate={handleCreateOrg} onClose={() => setCreateOrgOpen(false)} />}
       {addMemberOpen && <AddMemberModal onAdd={handleAddMember} onClose={() => setAddMemberOpen(false)} />}

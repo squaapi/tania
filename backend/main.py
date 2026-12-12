@@ -6,6 +6,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -16,7 +17,7 @@ from pypdf import PdfReader
 
 from backend import db, litellm_client
 
-app = FastAPI(title="Tania — Македонски AI Бизнис Простор", version="2.0.0")
+app = FastAPI(title="Tania — Македонски AI Бизнис Простор", version="2.1.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -57,6 +58,12 @@ class ApproveRequest(BaseModel):
     actor: str = "Администратор"
 
 
+def _content_disposition(filename: str) -> str:
+    """RFC 5987 safe header so Macedonian Cyrillic filenames never fail latin-1 encoding."""
+    ascii_fallback = re.sub(r"[^A-Za-z0-9._\-]", "_", filename) or "download.txt"
+    return f'attachment; filename="{ascii_fallback}"; filename*=UTF-8\'\'{quote(filename)}'
+
+
 @app.get("/api/health")
 def health() -> dict[str, Any]:
     return {
@@ -95,6 +102,30 @@ def create_member(req: CreateMemberRequest) -> dict[str, Any]:
     return {"ok": True, "member": member, "state": db.serialize_workspace_state(req.org_id)}
 
 
+@app.delete("/api/documents/{doc_id}")
+def delete_doc(doc_id: str, org_id: str = "glavna-organizacija", actor: str = "Администратор") -> dict[str, Any]:
+    deleted_name = db.delete_document(doc_id, org_id)
+    if not deleted_name:
+        raise HTTPException(status_code=404, detail="Документот не е пронајден.")
+    db.add_audit_log(org_id=org_id, actor=actor, extension="Ревизија", action=f"Избришан документ {deleted_name}")
+    return {"ok": True, "state": db.serialize_workspace_state(org_id)}
+
+
+@app.delete("/api/invoices/{invoice_id}")
+def delete_inv(invoice_id: str, org_id: str = "glavna-organizacija", actor: str = "Администратор") -> dict[str, Any]:
+    vendor = db.delete_invoice(invoice_id, org_id)
+    if not vendor:
+        raise HTTPException(status_code=404, detail="Фактурата не е пронајдена.")
+    db.add_audit_log(org_id=org_id, actor=actor, extension="Ревизија", action=f"Избришана фактура {invoice_id} ({vendor})")
+    return {"ok": True, "state": db.serialize_workspace_state(org_id)}
+
+
+@app.delete("/api/audit/chat")
+def clear_chat(org_id: str = "glavna-organizacija") -> dict[str, Any]:
+    db.clear_chat_messages(org_id)
+    return {"ok": True, "state": db.serialize_workspace_state(org_id)}
+
+
 def _chunk_text(text: str, max_chars: int = 900) -> list[str]:
     cleaned = text.strip()
     if not cleaned:
@@ -108,95 +139,199 @@ def _chunk_text(text: str, max_chars: int = 900) -> list[str]:
 
 
 def _parse_number(val: Any) -> float:
+    """Parse Macedonian (1.482.900 / 200.000,50) and English (1,482,900 / 200,000.50) numbers."""
     if isinstance(val, (int, float)):
         return float(val)
     s = str(val or "").replace("МКД", "").replace("MKD", "").replace("%", "").strip()
-    # Handle 100,000 or 100.000
     s = re.sub(r"[^0-9.,\-]", "", s)
-    if s.count(",") == 1 and s.count(".") == 0 and len(s.split(",")[1]) == 3:
-        s = s.replace(",", "")
-    elif s.count(",") > 0 and s.count(".") == 0:
-        s = s.replace(",", ".")
-    else:
-        s = s.replace(",", "")
+    if not s:
+        return 0.0
+    if "." in s and "," in s:
+        # Whichever appears last is the decimal separator
+        if s.rfind(",") > s.rfind("."):
+            s = s.replace(".", "").replace(",", ".")
+        else:
+            s = s.replace(",", "")
+    elif "." in s:
+        parts = s.split(".")
+        if all(len(p) == 3 for p in parts[1:]) and len(parts[0]) >= 1:
+            s = "".join(parts)
+    elif "," in s:
+        parts = s.split(",")
+        if all(len(p) == 3 for p in parts[1:]) and len(parts[0]) >= 1:
+            s = "".join(parts)
+        else:
+            s = s.replace(",", ".")
     try:
         return float(s)
     except Exception:
         return 0.0
 
 
+def _infer_dept(text: str, explicit_dept: str = "") -> str:
+    d = (explicit_dept or "").strip().upper()
+    if d in db.DEPT_LABELS:
+        return d
+    if re.search(r"(cloud|облак|софтвер|хостинг|сервер|дата\s*центар|postgresql|erp|сајбер|ит\b)", text, re.IGNORECASE):
+        return "CLOUD"
+    if re.search(r"(логистик|шпедиц|транспорт|карго|флота|возила|царин|магацин)", text, re.IGNORECASE):
+        return "LOGIS"
+    if re.search(r"(адвокат|правн|нотар|ревизиј|консалтинг|солемнизац|договор|тендер)", text, re.IGNORECASE):
+        return "LEGAL"
+    if re.search(r"(енерг|електрич|греењ|комунал|водоснаб|фотоволтаич|броило|одржувањ)", text, re.IGNORECASE):
+        return "UTIL"
+    return "OTHER"
+
+
+def _evaluate_invoice_audit(
+    net: float,
+    vat_rate: float,
+    vat: float,
+    total: float,
+    dept: str,
+    explicit_exp_rate: float | None = None,
+    ai_note: str = "",
+) -> dict[str, Any]:
+    """Unified deterministic 3-rule VAT & arithmetic auditor for both CSV and single-file uploads."""
+    if net <= 0 and total > 0:
+        net = round(total / (1.0 + vat_rate / 100.0))
+    if vat <= 0 and net > 0 and vat_rate > 0:
+        vat = round(net * vat_rate / 100.0)
+    if total <= 0:
+        total = round(net + vat)
+
+    # Rule 3: DDV-Art.30 reference check for IT / Cloud infrastructure billed at 18%
+    if explicit_exp_rate is not None and explicit_exp_rate > 0:
+        exp_rate = explicit_exp_rate
+    else:
+        exp_rate = 5.0 if (dept == "CLOUD" and abs(vat_rate - 18.0) < 0.1) else vat_rate
+
+    expected_vat_for_stated_rate = round(net * vat_rate / 100.0)
+    expected_vat = round(net * exp_rate / 100.0)
+    revised_total = round(net + expected_vat)
+
+    sum_mismatch = abs((net + vat) - total) > 5
+    vat_math_mismatch = abs(expected_vat_for_stated_rate - vat) > 5
+    rate_mismatch = abs(vat_rate - exp_rate) > 0.1
+
+    reasons: list[str] = []
+    if rate_mismatch:
+        reasons.append(
+            f"AI ознака (Член 30): ИТ/облак услуга со {vat_rate:g}% наместо референтни {exp_rate:g}% ДДВ."
+        )
+    if vat_math_mismatch:
+        reasons.append(
+            f"Математичка разлика во ДДВ: наведено {round(vat)} МКД наместо {expected_vat_for_stated_rate} МКД ({vat_rate:g}%)."
+        )
+    if sum_mismatch:
+        reasons.append(
+            f"Несовпаѓање во збир: Основица + ДДВ ({round(net + vat)} МКД) ≠ Вкупно ({round(total)} МКД)."
+        )
+
+    is_flagged = bool(reasons)
+    status = "ДДВ проверка" if is_flagged else "Потврдено"
+    variance = round(abs(total - revised_total)) if is_flagged else 0
+    if is_flagged:
+        note = " ".join(reasons) + " Потврдете со овластен сметководител."
+    else:
+        note = ai_note or "Износите и ДДВ пресметката се усогласени. Потврдете со сметководител."
+
+    return {
+        "net": round(net),
+        "vat_rate": vat_rate,
+        "expected_vat_rate": exp_rate,
+        "vat": round(vat),
+        "expected_vat": expected_vat,
+        "total": round(total),
+        "revised_total": revised_total,
+        "variance": variance,
+        "status": status,
+        "review_note": note,
+    }
+
+
+def _unique_invoice_id(conn, base_id: str) -> str:
+    candidate = base_id.strip() or f"INV-{int(time.time()) % 10000:04d}"
+    suffix = 2
+    while conn.execute("SELECT 1 FROM invoices WHERE id = ?", (candidate,)).fetchone():
+        candidate = f"{base_id}-{suffix}"
+        suffix += 1
+    return candidate
+
+
 def _fallback_regex_invoice(text: str, filename: str) -> dict[str, Any] | None:
-    """Deterministic Macedonian/English invoice fallback when LLM is busy."""
+    """Deterministic Macedonian/English invoice parser when LLM is busy or rate-limited."""
     if not re.search(r"(фактура|invoice|ддв|vat|основица|вкупно)", text, re.IGNORECASE):
         return None
-    inv_m = re.search(r"(?:INV|ФАК)[-\s#]*([A-Z0-9\-]{3,16})", text, re.IGNORECASE)
-    inv_id = inv_m.group(0).replace(" ", "").upper() if inv_m else f"INV-{int(time.time()) % 10000:04d}"
+    inv_m = re.search(r"\b(?:FAK|INV|ФАК)[-\s#]*([A-Z0-9\-]{3,20})\b", text, re.IGNORECASE)
+    inv_id = inv_m.group(0).replace(" ", "").upper() if inv_m else f"FAK-{int(time.time()) % 10000:04d}"
+
+    vendor_m = re.search(r"(?:ИЗДАВАЧ|ДОБАВУВАЧ|VENDOR|SUPPLIER)\s*[:\-]\s*([^\n|]{3,90})", text, re.IGNORECASE)
+    vendor = vendor_m.group(1).strip() if vendor_m else Path(filename).stem
+
+    date_m = re.search(r"(?:Датум[^\n:]{0,20}[:\-]\s*)?(\d{1,2}[./\-]\d{1,2}[./\-]\d{4})", text, re.IGNORECASE)
+    date_s = date_m.group(1) if date_m else datetime.now().strftime("%d.%m.%Y")
+
+    dept_m = re.search(r"(?:Категорија|Department|Dept)\s*[:\-]\s*([A-Za-z]+)", text, re.IGNORECASE)
+    dept = _infer_dept(text, dept_m.group(1) if dept_m else "")
+
     net_m = re.search(r"(?:основица|net)[^\d]{0,18}([\d.,]+)", text, re.IGNORECASE)
     vat_m = re.search(r"(?:ддв|vat)[^\d]{0,8}(\d{1,2})%\s*[:\-]?\s*([\d.,]+)?", text, re.IGNORECASE)
-    tot_m = re.search(r"(?:вкупно|total)[^\d]{0,18}([\d.,]+)", text, re.IGNORECASE)
+    tot_m = re.search(r"(?:вкупно(?:\s+за\s+наплата)?|total)[^\d]{0,18}([\d.,]+)", text, re.IGNORECASE)
+
     net = _parse_number(net_m.group(1)) if net_m else 0.0
     vat_rate = _parse_number(vat_m.group(1)) if vat_m else 18.0
     vat = _parse_number(vat_m.group(2)) if (vat_m and vat_m.group(2)) else round(net * vat_rate / 100.0)
     total = _parse_number(tot_m.group(1)) if tot_m else round(net + vat)
     if total <= 0 and net <= 0:
         return None
-    if net <= 0 and total > 0:
-        net = round(total / (1.0 + vat_rate / 100.0))
-        vat = round(total - net)
-    dept = "CLOUD" if re.search(r"(cloud|облак|софтвер|хостинг|it|ит)", text, re.IGNORECASE) else "OTHER"
-    exp_rate = 5.0 if (dept == "CLOUD" and vat_rate == 18.0) else vat_rate
+
     return {
         "is_invoice": True,
         "invoice_id": inv_id,
-        "vendor": Path(filename).stem,
+        "vendor": vendor,
         "dept": dept,
-        "date": datetime.now().strftime("%d.%m.%Y"),
+        "date": date_s,
         "net_mkd": net,
         "vat_rate": vat_rate,
-        "expected_vat_rate": exp_rate,
         "vat_mkd": vat,
         "total_mkd": total,
-        "review_note": "Автоматски извлечено од документ. Потврдете со овластен сметководител.",
     }
 
 
 def _import_csv_invoices(csv_text: str, org_id: str, filename: str) -> list[str]:
-    """Import structured invoice rows directly if the uploaded CSV has recognizable columns."""
+    """Import structured CSV rows (supporting UTF-8 BOM and both `,` and `;` delimiters)."""
     created: list[str] = []
     try:
-        reader = csv.DictReader(io.StringIO(csv_text))
+        clean_text = csv_text.lstrip("\ufeff")
+        first_line = clean_text.splitlines()[0] if clean_text.splitlines() else ""
+        delimiter = ";" if first_line.count(";") > first_line.count(",") else ","
+        reader = csv.DictReader(io.StringIO(clean_text), delimiter=delimiter)
         if not reader.fieldnames:
             return []
-        norm_fields = {f.lower().strip(): f for f in reader.fieldnames}
+        norm_fields = {f.lstrip("\ufeff").lower().strip(): f for f in reader.fieldnames if f}
         if not any(k in norm_fields for k in ("amount", "amount_mkd", "total", "total_mkd", "вкупно", "износ")):
             return []
 
         conn = db.get_conn()
         for idx, row in enumerate(reader):
-            if idx >= 50:
+            if idx >= 100:
                 break
-            get = lambda *keys: next((row[norm_fields[k]] for k in keys if k in norm_fields and row.get(norm_fields[k])), "")
-            inv_id = str(get("invoice_id", "id", "фактура") or f"CSV-{int(time.time()) % 10000}-{idx + 1}")
-            vendor = str(get("vendor", "supplier", "добавувач") or "Добавувач (CSV)")
-            dept = str(get("dept", "department", "категорија") or "OTHER").upper()
-            if dept not in db.DEPT_LABELS:
-                dept = "OTHER"
-            date_s = str(get("date", "датум") or datetime.now().strftime("%d.%m.%Y"))
+            get = lambda *keys: next(
+                (row[norm_fields[k]] for k in keys if k in norm_fields and row.get(norm_fields[k])),
+                "",
+            )
+            raw_id = str(get("invoice_id", "id", "фактура") or f"CSV-{int(time.time()) % 10000}-{idx + 1}")
+            vendor = str(get("vendor", "supplier", "добавувач") or "Добавувач (CSV)").strip()
+            dept = _infer_dept(vendor, str(get("dept", "department", "категорија")))
+            date_s = str(get("date", "датум") or datetime.now().strftime("%d.%m.%Y")).strip()
             net = _parse_number(get("net", "net_mkd", "основица"))
             vat_rate = _parse_number(get("vat_rate", "ддв_стапка")) or 18.0
             vat = _parse_number(get("vat", "vat_mkd", "ддв"))
             total = _parse_number(get("amount", "amount_mkd", "total", "total_mkd", "вкупно", "износ"))
-            if net <= 0 and total > 0:
-                net = round(total / (1.0 + vat_rate / 100.0))
-            if vat <= 0 and net > 0:
-                vat = round(net * vat_rate / 100.0)
-            if total <= 0:
-                total = round(net + vat)
-            math_diff = abs((net + vat) - total)
-            status = "ДДВ проверка" if math_diff > 5 else "Потврдено"
-            existing = conn.execute("SELECT id FROM invoices WHERE id = ?", (inv_id,)).fetchone()
-            if existing:
-                inv_id = f"{inv_id}-{idx + 1}"
+
+            audit = _evaluate_invoice_audit(net=net, vat_rate=vat_rate, vat=vat, total=total, dept=dept)
+            inv_id = _unique_invoice_id(conn, raw_id)
             conn.execute(
                 """
                 INSERT INTO invoices
@@ -210,18 +345,18 @@ def _import_csv_invoices(csv_text: str, org_id: str, filename: str) -> list[str]
                     dept,
                     db.DEPT_LABELS[dept],
                     date_s,
-                    net,
-                    vat_rate,
-                    vat_rate,
-                    vat,
-                    vat,
-                    total,
-                    total,
-                    round(math_diff),
-                    status,
+                    audit["net"],
+                    audit["vat_rate"],
+                    audit["expected_vat_rate"],
+                    audit["vat"],
+                    audit["expected_vat"],
+                    audit["total"],
+                    audit["revised_total"],
+                    audit["variance"],
+                    audit["status"],
                     filename,
                     "100%",
-                    "Увезено од CSV табела. Потврдете го ДДВ третманот со сметководител.",
+                    audit["review_note"],
                     time.time(),
                 ),
             )
@@ -249,7 +384,7 @@ async def upload_document(
     filename = Path(file.filename or "upload.bin").name
     ext = Path(filename).suffix.lower()
     db.ensure_dirs()
-    saved_path = db.UPLOADS_DIR / f"{int(time.time())}_{filename}"
+    saved_path = db.UPLOADS_DIR / f"{int(time.time() * 1000)}_{filename}"
     saved_path.write_bytes(raw_bytes)
 
     extracted_text = ""
@@ -273,7 +408,7 @@ async def upload_document(
             extracted_text, ocr_engine = await litellm_client.ocr_image_bytes(raw_bytes, "application/pdf")
         doc_type = "ocr-pdf"
     elif ext in (".csv", ".txt", ".md", ".json"):
-        extracted_text = raw_bytes.decode("utf-8", errors="replace")
+        extracted_text = raw_bytes.decode("utf-8-sig", errors="replace")
         doc_type = "csv" if ext == ".csv" else "pdf"
         ocr_engine = "парсер"
     else:
@@ -285,6 +420,7 @@ async def upload_document(
     if not extracted_text.strip():
         raise HTTPException(status_code=422, detail="Не можеше да се извлече читлив текст од датотеката.")
 
+    # Strict PII masking: preserves organization/vendor names & dates, masks ONLY personal data
     masked_text, masked_entities = await litellm_client.detect_and_mask_pii(extracted_text)
     masked_tokens = [e["token"] for e in masked_entities]
 
@@ -303,7 +439,7 @@ async def upload_document(
     meta = f"{size_kb} KB · {ocr_engine}"
     summary = (
         f"Обработено преку {ocr_engine}. PII Заштитата маскираше {len(masked_tokens)} лични податоци "
-        f"и индексираше {len(text_chunks)} сегменти во архивата."
+        f"(имињата на фирмите и датумите се зачувани) и индексираше {len(text_chunks)} сегменти."
     )
 
     conn = db.get_conn()
@@ -360,12 +496,12 @@ async def upload_document(
                     {
                         "role": "system",
                         "content": (
-                            "Извлечи структурирани податоци за фактура од PII-маскиран текст на македонски или англиски. "
-                            "Врати САМО валиден JSON со клучеви: is_invoice (bool), invoice_id (string), "
-                            "vendor (string), dept (едно од CLOUD, LOGIS, LEGAL, UTIL, OTHER), date (string), "
-                            "net_mkd (number), vat_rate (number, пр. 18, 5, 0), expected_vat_rate (number), "
-                            "vat_mkd (number), total_mkd (number), review_note (кратка белешка на македонски). "
-                            "Секоја ДДВ разлика е само AI ознака за преглед, не правен или даночен совет."
+                            "Извлечи структурирани податоци за фактура од текстот (личните податоци се маскирани, "
+                            "а имињата на фирмите и датумите се точни). Врати САМО валиден JSON со клучеви: "
+                            "is_invoice (bool), invoice_id (string), vendor (точно име на компанијата/издавачот), "
+                            "dept (едно од CLOUD, LOGIS, LEGAL, UTIL, OTHER), date (датум од фактурата, пр. 12.10.2026), "
+                            "net_mkd (number), vat_rate (number, пр. 18, 5, 0), expected_vat_rate (number или null), "
+                            "vat_mkd (number), total_mkd (number), review_note (кратка белешка на македонски)."
                         ),
                     },
                     {"role": "user", "content": masked_text[:4500]},
@@ -374,32 +510,41 @@ async def upload_document(
                 parsed = litellm_client.extract_json_object(raw_json)
             except Exception:
                 parsed = None
+
+        fallback = _fallback_regex_invoice(masked_text, filename)
         if not parsed:
-            parsed = _fallback_regex_invoice(masked_text, filename)
+            parsed = fallback
+        elif parsed.get("is_invoice") and fallback:
+            # Guard against missing vendor/date from LLM
+            if not parsed.get("vendor") or "[" in str(parsed.get("vendor")):
+                parsed["vendor"] = fallback["vendor"]
+            if not parsed.get("date") or "[" in str(parsed.get("date")):
+                parsed["date"] = fallback["date"]
 
         if parsed and parsed.get("is_invoice"):
-            inv_id = str(parsed.get("invoice_id") or f"INV-{int(time.time()) % 10000:04d}")
+            raw_inv_id = str(parsed.get("invoice_id") or f"FAK-{int(time.time()) % 10000:04d}")
+            vendor = str(parsed.get("vendor") or "Прикачен добавувач").strip()
+            dept = _infer_dept(masked_text + " " + vendor, str(parsed.get("dept") or ""))
+            date_s = str(parsed.get("date") or datetime.now().strftime("%d.%m.%Y")).strip()
             net = _parse_number(parsed.get("net_mkd"))
             vat_rate = _parse_number(parsed.get("vat_rate")) or 18.0
-            exp_rate = _parse_number(parsed.get("expected_vat_rate")) or vat_rate
-            vat = _parse_number(parsed.get("vat_mkd")) or round(net * vat_rate / 100.0)
-            total = _parse_number(parsed.get("total_mkd")) or round(net + vat)
-            if net <= 0 and total > 0:
-                net = round(total / (1.0 + vat_rate / 100.0))
-                vat = round(total - net)
-            exp_vat = round(net * exp_rate / 100.0)
-            revised_total = round(net + exp_vat)
-            math_mismatch = abs((net + vat) - total) > 5
-            rate_mismatch = abs(vat_rate - exp_rate) > 0.1
-            status = "ДДВ проверка" if (math_mismatch or rate_mismatch) else "Потврдено"
-            variance = round(abs(total - revised_total))
-            dept = str(parsed.get("dept") or "OTHER").upper()
-            if dept not in db.DEPT_LABELS:
-                dept = "OTHER"
+            raw_exp = parsed.get("expected_vat_rate")
+            exp_rate_val = _parse_number(raw_exp) if raw_exp is not None else None
+            vat = _parse_number(parsed.get("vat_mkd"))
+            total = _parse_number(parsed.get("total_mkd"))
+
+            audit = _evaluate_invoice_audit(
+                net=net,
+                vat_rate=vat_rate,
+                vat=vat,
+                total=total,
+                dept=dept,
+                explicit_exp_rate=exp_rate_val if (exp_rate_val and exp_rate_val > 0) else None,
+                ai_note=str(parsed.get("review_note") or ""),
+            )
 
             conn = db.get_conn()
-            if conn.execute("SELECT id FROM invoices WHERE id = ?", (inv_id,)).fetchone():
-                inv_id = f"{inv_id}-{int(time.time()) % 100}"
+            inv_id = _unique_invoice_id(conn, raw_inv_id)
             conn.execute(
                 """
                 INSERT INTO invoices
@@ -409,25 +554,22 @@ async def upload_document(
                 (
                     inv_id,
                     org_id,
-                    str(parsed.get("vendor") or "Прикачен добавувач"),
+                    vendor,
                     dept,
                     db.DEPT_LABELS[dept],
-                    str(parsed.get("date") or datetime.now().strftime("%d.%m.%Y")),
-                    net,
-                    vat_rate,
-                    exp_rate,
-                    vat,
-                    exp_vat,
-                    total,
-                    revised_total,
-                    variance,
-                    status,
+                    date_s,
+                    audit["net"],
+                    audit["vat_rate"],
+                    audit["expected_vat_rate"],
+                    audit["vat"],
+                    audit["expected_vat"],
+                    audit["total"],
+                    audit["revised_total"],
+                    audit["variance"],
+                    audit["status"],
                     filename,
                     "99.1%",
-                    str(
-                        parsed.get("review_note")
-                        or "Извлечено со VEZILKA OCR + Qwen4-13. Потврдете со овластен сметководител."
-                    ),
+                    audit["review_note"],
                     time.time(),
                 ),
             )
@@ -466,7 +608,7 @@ def download_anonymised(doc_id: str) -> PlainTextResponse:
     stem = Path(row["name"]).stem
     return PlainTextResponse(
         content=row["masked_text"],
-        headers={"Content-Disposition": f'attachment; filename="{stem}_anonimizirano.txt"'},
+        headers={"Content-Disposition": _content_disposition(f"{stem}_anonimizirano.txt")},
     )
 
 
@@ -489,7 +631,8 @@ def approve_invoice(invoice_id: str, body: ApproveRequest) -> dict[str, Any]:
     conn.commit()
     conn.close()
 
-    sql_ref = f"SELECT id, vendor, revised_amount, expected_vat FROM invoices WHERE id = '{invoice_id}';"
+    safe_id = invoice_id.replace("'", "")
+    sql_ref = f"SELECT id, vendor, revised_amount, expected_vat FROM invoices WHERE id = '{safe_id}';"
     db.add_audit_log(
         org_id=body.org_id,
         actor=body.actor,
@@ -505,6 +648,7 @@ def approve_invoice(invoice_id: str, body: ApproveRequest) -> dict[str, Any]:
 def export_invoices_csv(org_id: str = "glavna-organizacija") -> StreamingResponse:
     state = db.serialize_workspace_state(org_id)
     buf = io.StringIO()
+    buf.write("\ufeff")  # UTF-8 BOM so Excel opens Macedonian Cyrillic cleanly
     writer = csv.writer(buf)
     writer.writerow(["фактура", "добавувач", "категорија", "датум", "основица_мкд", "ддв_стапка", "ддв_мкд", "износ_мкд", "статус"])
     for inv in state["invoices"]:
@@ -526,7 +670,7 @@ def export_invoices_csv(org_id: str = "glavna-organizacija") -> StreamingRespons
     return StreamingResponse(
         iter([buf.getvalue()]),
         media_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": 'attachment; filename="tania_biznis_tabla.csv"'},
+        headers={"Content-Disposition": _content_disposition("tania_biznis_tabla.csv")},
     )
 
 
@@ -534,7 +678,6 @@ def export_invoices_csv(org_id: str = "glavna-organizacija") -> StreamingRespons
 async def audit_chat(req: ChatRequest) -> dict[str, Any]:
     masked_prompt, masked_entities = await litellm_client.detect_and_mask_pii(req.message)
 
-    # Persist user message in SQLite
     db.add_chat_message(
         org_id=req.org_id,
         role="user",
@@ -603,17 +746,17 @@ async def audit_chat(req: ChatRequest) -> dict[str, Any]:
         "Биди прецизна, аналитична и цитирај точни имиња на датотеки од контекстот. "
         "Никогаш не измислувај бројки или фактури што ги нема во базата или документите. "
         "Никогаш не давај правен или даночен совет — секоја ДДВ разлика означи ја како AI ознака за преглед со овластен сметководител. "
-        "Имаш read-only пристап до локална SQLite табела `invoices` со колони: "
-        "(id, org_id, vendor, dept, dept_full, date, net, vat_rate, expected_vat_rate, vat, expected_vat, amount, revised_amount, variance, status, file). "
+        "Имаш read-only пристап до табелата `invoices` (веќе изолирана за тековната организација) со колони: "
+        "(id, vendor, dept, dept_full, date, net, vat_rate, expected_vat_rate, vat, expected_vat, amount, revised_amount, variance, status, file). "
         "Врати САМО валиден JSON со клучеви: "
         "`answer` (string на македонски), `citations` (листа од имиња на датотеки од контекстот), "
-        "`sql_query` (опционален единствен SELECT SQL за `invoices` со WHERE org_id = '" + req.org_id + "', или null), "
+        "`sql_query` (опционален единствен SELECT SQL за `invoices`, или null), "
         "`filter_dept` (опционално CLOUD, LOGIS, LEGAL, UTIL, OTHER или null), "
         "`filter_status` (опционално ALL, VERIFIED, FLAGGED)."
     )
 
     user_context = (
-        f"Тековни SQLite метрики за организацијата: Вкупни обврски {metrics['totalPayables']} МКД, "
+        f"Тековни SQLite метрики: Вкупни обврски {metrics['totalPayables']} МКД, "
         f"Вкупна основица {metrics['totalNet']} МКД, Вкупен ДДВ {metrics['reconciledVat']} МКД, "
         f"Фактури {metrics['totalInvoicesCount']}, Ознаки за проверка {metrics['openFlags']}, "
         f"Прикачени документи {metrics['totalDocumentsCount']}.\n\n"
@@ -647,7 +790,7 @@ async def audit_chat(req: ChatRequest) -> dict[str, Any]:
     safe_sql_logged = None
     if isinstance(sql_query, str) and sql_query.strip():
         try:
-            sql_result = db.run_readonly_sql(sql_query)
+            sql_result = db.run_readonly_sql(sql_query, org_id=req.org_id)
             safe_sql_logged = sql_query.strip()
         except Exception:
             safe_sql_logged = None
@@ -818,7 +961,11 @@ def download_transcript(rec_id: str) -> FileResponse:
     if not row or not row["file_path"] or not Path(row["file_path"]).exists():
         raise HTTPException(status_code=404, detail="Зачуваната датотека не е пронајдена.")
     path = Path(row["file_path"])
-    return FileResponse(path, media_type="text/plain; charset=utf-8", filename=path.name)
+    return FileResponse(
+        path,
+        media_type="text/plain; charset=utf-8",
+        headers={"Content-Disposition": _content_disposition(path.name)},
+    )
 
 
 DIST_DIR = Path(__file__).resolve().parent.parent / "dist"

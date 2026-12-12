@@ -57,8 +57,8 @@ export default function Sidebar({
   const enabledCount = activeOrg.enabledExtensions.length;
 
   const handleFileChange = (e) => {
-    const file = e.target.files?.[0];
-    if (file) onUploadFile(file);
+    const selected = Array.from(e.target.files || []);
+    if (selected.length > 0) onUploadFile(selected);
     e.target.value = '';
   };
 
@@ -67,6 +67,7 @@ export default function Sidebar({
       <input
         ref={fileInputRef}
         type="file"
+        multiple
         accept=".png,.jpg,.jpeg,.webp,.pdf,.csv,.txt,.md"
         style={{ display: 'none' }}
         onChange={handleFileChange}

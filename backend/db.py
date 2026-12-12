@@ -14,7 +14,13 @@ TRANSCRIPTS_DIR = DATA_DIR / "transcripts"
 DB_PATH = DATA_DIR / "tania.db"
 
 FORBIDDEN_SQL = re.compile(
-    r"\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|REPLACE|ATTACH|DETACH|PRAGMA|VACUUM|REINDEX|BEGIN|COMMIT|ROLLBACK)\b",
+    r"\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|REPLACE|ATTACH|DETACH|PRAGMA|VACUUM|REINDEX|BEGIN|COMMIT|ROLLBACK|WITH)\b",
+    re.IGNORECASE,
+)
+
+# Prevent cross-table access to raw unmasked documents, members, or sqlite metadata
+FORBIDDEN_TABLES = re.compile(
+    r"\b(documents|chunks|members|organizations|audit_logs|chat_messages|recordings|schema_migrations|sqlite_master|sqlite_schema|sqlite_temp_master)\b",
     re.IGNORECASE,
 )
 
@@ -35,8 +41,10 @@ def ensure_dirs() -> None:
 
 def get_conn() -> sqlite3.Connection:
     ensure_dirs()
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=10.0)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA busy_timeout=5000;")
     return conn
 
 
@@ -165,7 +173,6 @@ def init_db() -> None:
         """
     )
 
-    # One-time migration to purge legacy v1 seeded demo rows on persistent RepoRun volumes
     migrated = cur.execute(
         "SELECT 1 FROM schema_migrations WHERE id = 'v2_purge_legacy_demo_data'"
     ).fetchone()
@@ -198,7 +205,6 @@ def init_db() -> None:
             (time.time(),),
         )
 
-    # Ensure at least one clean empty workspace organization & default member exist
     org_count = cur.execute("SELECT COUNT(*) FROM organizations").fetchone()[0]
     if org_count == 0:
         now = time.time()
@@ -332,6 +338,44 @@ def add_member(org_id: str, name: str, role: str) -> dict[str, Any]:
     }
 
 
+def delete_document(doc_id: str, org_id: str) -> str | None:
+    conn = get_conn()
+    row = conn.execute(
+        "SELECT name, file_path FROM documents WHERE id = ? AND org_id = ?", (doc_id, org_id)
+    ).fetchone()
+    if not row:
+        conn.close()
+        return None
+    if row["file_path"]:
+        Path(row["file_path"]).unlink(missing_ok=True)
+    conn.execute("DELETE FROM chunks WHERE doc_id = ? AND org_id = ?", (doc_id, org_id))
+    conn.execute("DELETE FROM documents WHERE id = ? AND org_id = ?", (doc_id, org_id))
+    conn.commit()
+    conn.close()
+    return str(row["name"])
+
+
+def delete_invoice(invoice_id: str, org_id: str) -> str | None:
+    conn = get_conn()
+    row = conn.execute(
+        "SELECT vendor FROM invoices WHERE id = ? AND org_id = ?", (invoice_id, org_id)
+    ).fetchone()
+    if not row:
+        conn.close()
+        return None
+    conn.execute("DELETE FROM invoices WHERE id = ? AND org_id = ?", (invoice_id, org_id))
+    conn.commit()
+    conn.close()
+    return str(row["vendor"])
+
+
+def clear_chat_messages(org_id: str) -> None:
+    conn = get_conn()
+    conn.execute("DELETE FROM chat_messages WHERE org_id = ?", (org_id,))
+    conn.commit()
+    conn.close()
+
+
 def add_chat_message(
     org_id: str,
     role: str,
@@ -434,24 +478,48 @@ def cosine_similarity(a: list[float], b: list[float]) -> float:
     return dot / (na * nb)
 
 
-def run_readonly_sql(sql: str) -> dict[str, Any]:
-    """Strictly allow single SELECT queries on a read-only SQLite connection."""
+def run_readonly_sql(sql: str, org_id: str | None = None) -> dict[str, Any]:
+    """Strictly allow single SELECT queries scoped exclusively to the active org's invoices."""
     cleaned = sql.strip().rstrip(";").strip()
     if not cleaned.lower().startswith("select"):
         raise ValueError("Дозволени се само SELECT прашања.")
     if ";" in cleaned or "--" in cleaned or "/*" in cleaned or FORBIDDEN_SQL.search(cleaned):
         raise ValueError("Небезбедна SQL команда блокирана од заштитата.")
+    if FORBIDDEN_TABLES.search(cleaned):
+        raise ValueError("Пристапот до табели надвор од invoices е забранет.")
 
     ro_uri = f"file:{DB_PATH}?mode=ro"
     conn = sqlite3.connect(ro_uri, uri=True, timeout=3.0)
     conn.row_factory = sqlite3.Row
     try:
-        cur = conn.execute(cleaned)
+        if org_id:
+            scoped_sql = (
+                "WITH invoices AS ("
+                "SELECT id, org_id, vendor, dept, dept_full, date, net, vat_rate, expected_vat_rate, "
+                "vat, expected_vat, amount, revised_amount, variance, status, file "
+                "FROM main.invoices WHERE org_id = ?"
+                ") "
+                + cleaned
+            )
+            cur = conn.execute(scoped_sql, (org_id,))
+        else:
+            cur = conn.execute(cleaned)
         rows = [dict(r) for r in cur.fetchmany(50)]
         cols = [d[0] for d in cur.description] if cur.description else []
         return {"columns": cols, "rows": rows, "row_count": len(rows)}
     finally:
         conn.close()
+
+
+def _parse_date_sort_key(date_str: str) -> tuple[int, int, int, str]:
+    s = (date_str or "").strip()
+    m1 = re.match(r"^(\d{1,2})[./\-](\d{1,2})[./\-](\d{4})$", s)
+    if m1:
+        return (int(m1.group(3)), int(m1.group(2)), int(m1.group(1)), s)
+    m2 = re.match(r"^(\d{4})[./\-](\d{1,2})[./\-](\d{1,2})$", s)
+    if m2:
+        return (int(m2.group(1)), int(m2.group(2)), int(m2.group(3)), s)
+    return (9999, 12, 31, s)
 
 
 def serialize_workspace_state(org_id: str) -> dict[str, Any]:
@@ -535,7 +603,6 @@ def serialize_workspace_state(org_id: str) -> dict[str, Any]:
             }
         )
 
-    # Compute 100% real metrics exclusively from SQLite rows (zero fake baselines)
     invoices = []
     total_payables = 0.0
     total_net = 0.0
@@ -548,7 +615,7 @@ def serialize_workspace_state(org_id: str) -> dict[str, Any]:
     date_totals: dict[str, float] = {}
 
     for inv in inv_rows:
-        is_verified = inv["status"] == "Потврдено" or inv["status"] == "Verified"
+        is_verified = inv["status"] in ("Потврдено", "Verified")
         status_mk = "Потврдено" if is_verified else "ДДВ проверка"
         eff_amount = float(inv["revised_amount"] if is_verified else inv["amount"])
         eff_vat = float(inv["expected_vat"] if is_verified else inv["vat"])
@@ -608,7 +675,8 @@ def serialize_workspace_state(org_id: str) -> dict[str, Any]:
             }
         )
 
-    timeline = [{"label": k, "spend": round(v)} for k, v in list(reversed(list(date_totals.items())))[-8:]]
+    sorted_dates = sorted(date_totals.items(), key=lambda kv: _parse_date_sort_key(kv[0]))
+    timeline = [{"label": k, "spend": round(v)} for k, v in sorted_dates[-10:]]
 
     chat_messages = [
         {
