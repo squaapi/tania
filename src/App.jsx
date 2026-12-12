@@ -1,5 +1,17 @@
 import React, { useState, useEffect } from 'react';
-import { CheckCircle2 } from 'lucide-react';
+import {
+  CheckCircle2,
+  LayoutGrid,
+  FileCheck2,
+  MessageSquare,
+  Mic,
+  ShieldCheck,
+  Download,
+  Sun,
+  Moon,
+  ChevronsUpDown,
+  X,
+} from 'lucide-react';
 import { EXTENSIONS_META, formatMkd } from './data/config';
 import Sidebar from './components/Sidebar';
 import DashboardView from './components/DashboardView';
@@ -77,6 +89,7 @@ export default function App() {
   const [createOrgOpen, setCreateOrgOpen] = useState(false);
   const [addMemberOpen, setAddMemberOpen] = useState(false);
   const [pendingDelete, setPendingDelete] = useState(null);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [toast, setToast] = useState(null);
 
   useEffect(() => {
@@ -622,42 +635,153 @@ export default function App() {
   const activeThread = auditThreads.find((t) => t.id === activeThreadId) || auditThreads[0] || null;
   const activeMessages = activeThread ? chatByThread[activeThread.id] || [] : [];
 
+  const mobileNavTabs = [
+    { id: 'dashboard', label: 'Преглед', Icon: LayoutGrid },
+    { id: 'audit', label: 'Ревизија', Icon: FileCheck2 },
+    { id: 'customer-care', label: 'Поддршка', Icon: MessageSquare },
+    { id: 'transcribe', label: 'Снимки', Icon: Mic },
+  ];
+
+  const renderSidebarProps = (closeOnAction = false) => ({
+    orgs,
+    activeOrg,
+    onSelectOrg: (id) => {
+      setActiveOrgId(id);
+      setActiveThreadId(null);
+      setActiveDept(null);
+      setStatusFilter('ALL');
+      if (closeOnAction) setMobileMenuOpen(false);
+    },
+    onOpenCreateOrg: () => {
+      setCreateOrgOpen(true);
+      if (closeOnAction) setMobileMenuOpen(false);
+    },
+    onDeleteOrg: (orgId) => {
+      requestDeleteOrg(orgId);
+      if (closeOnAction) setMobileMenuOpen(false);
+    },
+    activeExt,
+    onSelectExt: (extId) => {
+      setActiveExt(extId);
+      if (closeOnAction) setMobileMenuOpen(false);
+    },
+    auditThreads,
+    activeThreadId: activeThread?.id || null,
+    onSelectThread: (tid) => {
+      setActiveThreadId(tid);
+      setActiveExt('audit');
+      if (closeOnAction) setMobileMenuOpen(false);
+    },
+    onCreateThread: () => {
+      handleCreateThread();
+      if (closeOnAction) setMobileMenuOpen(false);
+    },
+    onDeleteThread: (tid) => {
+      requestDeleteThread(tid);
+      if (closeOnAction) setMobileMenuOpen(false);
+    },
+    files,
+    onInspectFile: (file) => {
+      setInspectFile(file);
+      if (closeOnAction) setMobileMenuOpen(false);
+    },
+    onUploadFile: handleUploadFile,
+    uploadingFile,
+    members,
+    activeMember,
+    onSelectMember: (mId) => {
+      setActiveMemberId(mId);
+      if (closeOnAction) setMobileMenuOpen(false);
+    },
+    onOpenAddMember: () => {
+      setAddMemberOpen(true);
+      if (closeOnAction) setMobileMenuOpen(false);
+    },
+    onDeleteMember: (mId) => {
+      requestDeleteMember(mId);
+      if (closeOnAction) setMobileMenuOpen(false);
+    },
+    theme,
+    onToggleTheme: () => setTheme((t) => (t === 'light' ? 'dark' : 'light')),
+    backendLive,
+  });
+
   return (
     <div className="app-shell">
-      <Sidebar
-        orgs={orgs}
-        activeOrg={activeOrg}
-        onSelectOrg={(id) => {
-          setActiveOrgId(id);
-          setActiveThreadId(null);
-          setActiveDept(null);
-          setStatusFilter('ALL');
-        }}
-        onOpenCreateOrg={() => setCreateOrgOpen(true)}
-        onDeleteOrg={requestDeleteOrg}
-        activeExt={activeExt}
-        onSelectExt={setActiveExt}
-        auditThreads={auditThreads}
-        activeThreadId={activeThread?.id || null}
-        onSelectThread={(tid) => {
-          setActiveThreadId(tid);
-          setActiveExt('audit');
-        }}
-        onCreateThread={handleCreateThread}
-        onDeleteThread={requestDeleteThread}
-        files={files}
-        onInspectFile={setInspectFile}
-        onUploadFile={handleUploadFile}
-        uploadingFile={uploadingFile}
-        members={members}
-        activeMember={activeMember}
-        onSelectMember={setActiveMemberId}
-        onOpenAddMember={() => setAddMemberOpen(true)}
-        onDeleteMember={requestDeleteMember}
-        theme={theme}
-        onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
-        backendLive={backendLive}
-      />
+      {/* Desktop Sidebar */}
+      <Sidebar className="desktop-sidebar" {...renderSidebarProps(false)} />
+
+      {/* Mobile Sticky Frosted Top Bar */}
+      <header className="mobile-topbar">
+        <button
+          className="mobile-brand-btn"
+          onClick={() => setMobileMenuOpen(true)}
+          title="Отвори мени, организации и споделени датотеки"
+        >
+          <span className="brand-mark">T</span>
+          <div className="mobile-brand-text">
+            <div className="mobile-brand-title-row">
+              <span>Tania</span>
+              <ChevronsUpDown size={12} style={{ color: 'var(--outline)' }} />
+            </div>
+            <div className="mobile-brand-sub">{activeOrg.name}</div>
+          </div>
+        </button>
+
+        <div className="mobile-topbar-actions">
+          <button
+            className="mobile-pii-pill"
+            onClick={() => setPiiModalOpen(true)}
+            title="PII Заштита и SQL Ревизија"
+          >
+            <ShieldCheck size={12} />
+            <span>PII</span>
+          </button>
+
+          {activeExt === 'dashboard' && isExtEnabled && (
+            <button className="btn btn-sm" onClick={handleExportReport} style={{ padding: '4px 8px' }}>
+              <Download size={12} />
+              <span>Извештај</span>
+            </button>
+          )}
+
+          {activeExt === 'audit' && isExtEnabled && (
+            <button
+              className="btn btn-sm"
+              onClick={handleExportCsv}
+              disabled={invoices.length === 0}
+              style={{ padding: '4px 8px' }}
+            >
+              <Download size={12} />
+              <span>CSV</span>
+            </button>
+          )}
+
+          <button
+            className="icon-btn"
+            onClick={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
+            title={theme === 'light' ? 'Темен режим' : 'Светол режим'}
+          >
+            {theme === 'light' ? <Moon size={15} /> : <Sun size={15} />}
+          </button>
+        </div>
+      </header>
+
+      {/* Mobile Slide-Over Drawer */}
+      {mobileMenuOpen && (
+        <div className="mobile-drawer-backdrop" onClick={() => setMobileMenuOpen(false)}>
+          <div className="mobile-drawer-panel" onClick={(e) => e.stopPropagation()}>
+            <Sidebar {...renderSidebarProps(true)} />
+            <button
+              className="mobile-only-close"
+              onClick={() => setMobileMenuOpen(false)}
+              title="Затвори мени"
+            >
+              <X size={16} />
+            </button>
+          </div>
+        </div>
+      )}
 
       {!isExtEnabled ? (
         <NotAddedExtensionView
@@ -678,7 +802,9 @@ export default function App() {
         />
       ) : activeExt === 'audit' ? (
         <AuditView
+          auditThreads={auditThreads}
           activeThread={activeThread}
+          onSelectThread={(tid) => setActiveThreadId(tid)}
           invoices={invoices}
           metrics={metrics}
           messages={activeMessages}
@@ -735,6 +861,25 @@ export default function App() {
           onClose={() => setPendingDelete(null)}
         />
       )}
+
+      {/* Mobile Sticky Bottom Navigation Bar */}
+      <nav className="mobile-bottom-nav" aria-label="Главна навигација">
+        {mobileNavTabs.map(({ id, label, Icon }) => {
+          const isActive = activeExt === id;
+          const isEnabled = activeOrg.enabledExtensions.includes(id);
+          return (
+            <button
+              key={id}
+              className={`mobile-nav-item ${isActive ? 'active' : ''} ${!isEnabled ? 'disabled-ext' : ''}`}
+              onClick={() => setActiveExt(id)}
+            >
+              <Icon size={18} />
+              <span>{label}</span>
+              {id === 'transcribe' && isEnabled && <span className="mobile-nav-dot" />}
+            </button>
+          );
+        })}
+      </nav>
 
       {toast && (
         <div className="toast">

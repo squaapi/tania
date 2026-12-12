@@ -14,6 +14,7 @@ import {
   Trash2,
   Search,
   Plus,
+  MessageSquare,
 } from 'lucide-react';
 import { formatMkd } from '../data/config';
 import { SpendTimelineChart, CategoryBarsChart } from './Charts';
@@ -26,7 +27,9 @@ const QUICK_PROMPTS = [
 ];
 
 export default function AuditView({
+  auditThreads = [],
   activeThread,
+  onSelectThread,
   invoices,
   metrics,
   messages,
@@ -49,6 +52,7 @@ export default function AuditView({
   const [input, setInput] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedInvoiceId, setSelectedInvoiceId] = useState(null);
+  const [mobileTab, setMobileTab] = useState('chat');
   const fileInputRef = useRef(null);
   const chatEndRef = useRef(null);
 
@@ -117,10 +121,85 @@ export default function AuditView({
         onChange={handleFileChange}
       />
 
-      <div className="split-workspace">
+      {/* Мобилно заглавје за Ревизија: Разговор / Бизнис Табла + под-табови */}
+      <div className="mobile-audit-header">
+        <div className="mobile-audit-title-row">
+          <span className="topbar-title" style={{ fontSize: '15px' }}>
+            {mobileTab === 'chat' ? activeThread?.title || 'Ревизија' : 'Бизнис Табла'}
+          </span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+            <button
+              className="btn btn-sm btn-primary"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={uploadingFile}
+              style={{ padding: '4px 9px' }}
+            >
+              {uploadingFile ? <Loader2 size={12} className="spin" /> : <Upload size={12} />}
+              <span>{uploadingFile ? 'OCR…' : 'Прикачи'}</span>
+            </button>
+            {mobileTab === 'chat' && messages.length > 0 && (
+              <button className="icon-btn" onClick={onClearChat} title="Исчисти тековен разговор">
+                <Trash2 size={14} />
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="mobile-segmented" role="tablist">
+          <button
+            role="tab"
+            aria-selected={mobileTab === 'chat'}
+            className={`mobile-seg-btn ${mobileTab === 'chat' ? 'active' : ''}`}
+            onClick={() => setMobileTab('chat')}
+          >
+            <MessageSquare size={13} />
+            <span>Разговор</span>
+          </button>
+          <button
+            role="tab"
+            aria-selected={mobileTab === 'ledger'}
+            className={`mobile-seg-btn ${mobileTab === 'ledger' ? 'active' : ''}`}
+            onClick={() => setMobileTab('ledger')}
+          >
+            <LayoutGrid size={13} />
+            <span>Бизнис Табла ({invoices.length})</span>
+          </button>
+        </div>
+
+        {mobileTab === 'chat' && (
+          <div className="mobile-thread-strip">
+            {auditThreads.map((thr) => {
+              const isThrActive = activeThread?.id === thr.id;
+              return (
+                <button
+                  key={thr.id}
+                  className={`mobile-thread-pill ${isThrActive ? 'active' : ''}`}
+                  onClick={() => onSelectThread?.(thr.id)}
+                >
+                  <span
+                    style={{
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {thr.title}
+                  </span>
+                </button>
+              );
+            })}
+            <button className="mobile-thread-pill new-pill" onClick={onCreateThread}>
+              <Plus size={11} />
+              <span>Нова ставка</span>
+            </button>
+          </div>
+        )}
+      </div>
+
+      <div className="split-workspace audit-split-workspace">
         {/* Централен панел: Тековен Qwen4 разговор */}
-        <section className="audit-center">
-          <header className="topbar" style={{ padding: '0 18px' }}>
+        <section className={`audit-center ${mobileTab !== 'chat' ? 'audit-pane-hidden-mobile' : ''}`}>
+          <header className="topbar desktop-only-topbar" style={{ padding: '0 18px' }}>
             <div className="topbar-left">
               <span className="topbar-title">{activeThread?.title || 'Нова ставка'}</span>
             </div>
@@ -304,8 +383,8 @@ export default function AuditView({
         </section>
 
         {/* Десен панел: Чиста Бизнис Табла */}
-        <section className="audit-right">
-          <header className="topbar" style={{ padding: '0 20px' }}>
+        <section className={`audit-right ${mobileTab !== 'ledger' ? 'audit-pane-hidden-mobile' : ''}`}>
+          <header className="topbar desktop-only-topbar" style={{ padding: '0 20px' }}>
             <div className="topbar-left">
               <LayoutGrid size={15} style={{ color: 'var(--on-surface)' }} />
               <span className="topbar-title">Бизнис Табла</span>
@@ -447,9 +526,19 @@ export default function AuditView({
                   >
                     Потврдено ({verifiedCount})
                   </button>
+                  {activeDept && (
+                    <button
+                      className="pill pill-amber"
+                      style={{ cursor: 'pointer' }}
+                      onClick={() => setActiveDept(null)}
+                    >
+                      Категорија: {activeDept} ×
+                    </button>
+                  )}
                 </div>
 
                 <div
+                  className="audit-search-wrap"
                   style={{
                     display: 'flex',
                     alignItems: 'center',
@@ -497,55 +586,99 @@ export default function AuditView({
                   )}
                 </div>
               ) : (
-                <table className="swiss-table">
-                  <thead>
-                    <tr>
-                      <th>Фактура</th>
-                      <th>Добавувач</th>
-                      <th>Датум</th>
-                      <th className="right">Износ (МКД)</th>
-                      <th className="right">Статус</th>
-                    </tr>
-                  </thead>
-                  <tbody>
+                <>
+                  <table className="swiss-table desktop-table">
+                    <thead>
+                      <tr>
+                        <th>Фактура</th>
+                        <th>Добавувач</th>
+                        <th>Датум</th>
+                        <th className="right">Износ (МКД)</th>
+                        <th className="right">Статус</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredInvoices.map((inv) => {
+                        const isFlag = inv.status !== 'Потврдено';
+                        const isSel = selectedInvoiceId === inv.id;
+                        const displayAmount = !isFlag ? inv.revisedAmount : inv.amount;
+                        return (
+                          <tr
+                            key={inv.id}
+                            className={`clickable ${isSel && isFlag ? 'selected-row' : ''}`}
+                            onClick={() => {
+                              setSelectedInvoiceId(inv.id);
+                              onInspectScan(inv);
+                            }}
+                          >
+                            <td className="mono" style={{ fontWeight: 600 }}>
+                              {inv.id}
+                            </td>
+                            <td style={{ fontWeight: 500 }}>{inv.vendor}</td>
+                            <td className="mono" style={{ fontSize: '11.5px', color: 'var(--outline)' }}>
+                              {inv.date}
+                            </td>
+                            <td className="right tabular" style={{ fontWeight: 600 }}>
+                              {formatMkd(displayAmount)} МКД
+                            </td>
+                            <td className="right">
+                              {isFlag ? (
+                                <span className="pill pill-amber">
+                                  <AlertTriangle size={11} />
+                                  ДДВ проверка
+                                </span>
+                              ) : (
+                                <span className="pill pill-emerald">Потврдено</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+
+                  <div className="mobile-card-list">
                     {filteredInvoices.map((inv) => {
                       const isFlag = inv.status !== 'Потврдено';
                       const isSel = selectedInvoiceId === inv.id;
                       const displayAmount = !isFlag ? inv.revisedAmount : inv.amount;
                       return (
-                        <tr
+                        <button
                           key={inv.id}
-                          className={`clickable ${isSel && isFlag ? 'selected-row' : ''}`}
+                          className={`mobile-list-row ${isSel && isFlag ? 'selected-row' : ''}`}
                           onClick={() => {
                             setSelectedInvoiceId(inv.id);
                             onInspectScan(inv);
                           }}
                         >
-                          <td className="mono" style={{ fontWeight: 600 }}>
-                            {inv.id}
-                          </td>
-                          <td style={{ fontWeight: 500 }}>{inv.vendor}</td>
-                          <td className="mono" style={{ fontSize: '11.5px', color: 'var(--outline)' }}>
-                            {inv.date}
-                          </td>
-                          <td className="right tabular" style={{ fontWeight: 600 }}>
-                            {formatMkd(displayAmount)} МКД
-                          </td>
-                          <td className="right">
+                          <div className="mobile-list-row-top">
+                            <span className="mono" style={{ fontSize: '11px', color: 'var(--outline)' }}>
+                              <strong style={{ color: 'var(--on-surface)' }}>{inv.id}</strong> · {inv.date}
+                            </span>
                             {isFlag ? (
-                              <span className="pill pill-amber">
-                                <AlertTriangle size={11} />
+                              <span className="pill pill-amber" style={{ fontSize: '10px', padding: '1px 7px' }}>
+                                <AlertTriangle size={10} />
                                 ДДВ проверка
                               </span>
                             ) : (
-                              <span className="pill pill-emerald">Потврдено</span>
+                              <span className="pill pill-emerald" style={{ fontSize: '10px', padding: '1px 7px' }}>
+                                Потврдено
+                              </span>
                             )}
-                          </td>
-                        </tr>
+                          </div>
+                          <div className="mobile-list-row-bottom">
+                            <span style={{ fontSize: '13px', fontWeight: 500, color: 'var(--on-surface)', minWidth: 0 }}>
+                              {inv.vendor}
+                            </span>
+                            <span className="tabular" style={{ fontSize: '13px', fontWeight: 600, whiteSpace: 'nowrap' }}>
+                              {formatMkd(displayAmount)} МКД
+                            </span>
+                          </div>
+                        </button>
                       );
                     })}
-                  </tbody>
-                </table>
+                  </div>
+                </>
               )}
             </div>
 

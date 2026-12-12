@@ -16,7 +16,7 @@ export function NotAddedExtensionView({ extension, org, onEnable }) {
   const isPhase2 = extension.id === 'customer-care';
   return (
     <div className="main-area">
-      <header className="topbar">
+      <header className="topbar desktop-only-topbar">
         <div className="topbar-left">
           <span className="topbar-title">{extension.label}</span>
           <span className="pill pill-amber">{isPhase2 ? 'Фаза 2' : 'Не е додадена'}</span>
@@ -98,17 +98,7 @@ export function OcrScanModal({ invoice, onClose, onApproveRevision, onDeleteInvo
         </div>
 
         <div className="modal-body">
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(3, 1fr)',
-              gap: '10px',
-              padding: '12px 14px',
-              borderRadius: 'var(--radius-md)',
-              background: 'var(--surface-low)',
-              border: '1px solid var(--outline-variant)',
-            }}
-          >
+          <div className="ocr-meta-grid">
             <div>
               <div className="meta-label">Добавувач</div>
               <div className="meta-val">{invoice.vendor}</div>

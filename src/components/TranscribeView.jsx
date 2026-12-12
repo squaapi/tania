@@ -94,7 +94,7 @@ export default function TranscribeView({
         onChange={handleAudioChange}
       />
 
-      <div className="split-workspace">
+      <div className="split-workspace transcribe-split-workspace">
         <section className="list-rail">
           <div className="rail-header">
             <div className="rail-header-row">
@@ -158,7 +158,7 @@ export default function TranscribeView({
 
         {!activeRec ? (
           <section className="detail-pane">
-            <header className="topbar" style={{ padding: '0 22px' }}>
+            <header className="topbar desktop-only-topbar" style={{ padding: '0 22px' }}>
               <span className="topbar-title">Транскрипција и Препознавање на улоги</span>
               <button className="shield-pill" onClick={onOpenPiiAudit}>
                 <ShieldCheck size={13} />
@@ -190,7 +190,7 @@ export default function TranscribeView({
           </section>
         ) : (
           <section className="detail-pane">
-            <header className="topbar" style={{ padding: '0 22px' }}>
+            <header className="topbar transcribe-detail-topbar" style={{ padding: '0 22px' }}>
               <div className="topbar-left">
                 <span className="mono" style={{ fontSize: '12px', color: 'var(--outline)' }}>
                   {activeRec.id}
@@ -226,7 +226,7 @@ export default function TranscribeView({
               </div>
             </header>
 
-            <div className="view-scroll" style={{ padding: '20px 26px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+            <div className="view-scroll transcribe-scroll" style={{ padding: '20px 26px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
               {activeRec.savedFile && (
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '11.5px', color: 'var(--outline)' }}>
                   <FileText size={13} />
@@ -241,7 +241,7 @@ export default function TranscribeView({
                   {isPlaying ? <Pause size={16} /> : <Play size={16} style={{ marginLeft: '2px' }} />}
                 </button>
 
-                <span className="mono" style={{ fontSize: '12px', color: 'var(--on-surface-variant)', minWidth: '94px' }}>
+                <span className="mono audio-time-label" style={{ fontSize: '12px', color: 'var(--on-surface-variant)', minWidth: '94px' }}>
                   {formatTime(currentSec)} / {activeRec.duration}
                 </span>
 

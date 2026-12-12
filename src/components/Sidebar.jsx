@@ -33,6 +33,7 @@ function FileIcon({ type }) {
 }
 
 export default function Sidebar({
+  className = '',
   orgs,
   activeOrg,
   onSelectOrg,
@@ -72,7 +73,7 @@ export default function Sidebar({
   };
 
   return (
-    <aside className="sidebar">
+    <aside className={`sidebar ${className}`.trim()}>
       <input
         ref={fileInputRef}
         type="file"

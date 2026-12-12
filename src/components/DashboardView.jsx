@@ -44,7 +44,7 @@ export default function DashboardView({
 
   return (
     <div className="main-area">
-      <header className="topbar">
+      <header className="topbar desktop-only-topbar">
         <div className="topbar-left">
           <span className="topbar-title">Преглед на организацијата</span>
           <span className="pill-mono">{activeOrg.name} · МКД</span>
@@ -69,6 +69,18 @@ export default function DashboardView({
       <div className="view-scroll">
         <div className="welcome-row">
           <div>
+            <div
+              className="mobile-only mono"
+              style={{
+                fontSize: '10.5px',
+                color: 'var(--outline)',
+                textTransform: 'uppercase',
+                letterSpacing: '0.05em',
+                marginBottom: '4px',
+              }}
+            >
+              Преглед на организацијата · МКД
+            </div>
             <h1 className="welcome-title">Добредојде, {firstName}</h1>
             <p className="welcome-sub">
               {totalDocumentsCount === 0 && totalInvoicesCount === 0 ? (
@@ -219,38 +231,73 @@ export default function DashboardView({
                 Сè уште нема евидентирани фактури. Прикачете скенирана фактура или CSV во Ревизија.
               </div>
             ) : (
-              <table className="swiss-table">
-                <thead>
-                  <tr>
-                    <th>Категорија</th>
-                    <th className="right">Фактури</th>
-                    <th className="right">Основица (МКД)</th>
-                    <th className="right">Вкупно (МКД)</th>
-                    <th className="right">Статус</th>
-                  </tr>
-                </thead>
-                <tbody>
+              <>
+                <table className="swiss-table desktop-table">
+                  <thead>
+                    <tr>
+                      <th>Категорија</th>
+                      <th className="right">Фактури</th>
+                      <th className="right">Основица (МКД)</th>
+                      <th className="right">Вкупно (МКД)</th>
+                      <th className="right">Статус</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {deptStats.map((d) => (
+                      <tr key={d.dept} className="clickable" onClick={onGoToAudit}>
+                        <td style={{ fontWeight: 500 }}>{d.name}</td>
+                        <td className="right mono">{d.count}</td>
+                        <td className="right tabular" style={{ color: 'var(--on-surface-variant)' }}>
+                          {formatMkd(d.net)}
+                        </td>
+                        <td className="right tabular" style={{ fontWeight: 600 }}>
+                          {formatMkd(d.total)}
+                        </td>
+                        <td className="right">
+                          {d.flagged ? (
+                            <span className="pill pill-amber">ДДВ проверка</span>
+                          ) : (
+                            <span className="pill pill-emerald">Потврдено</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+
+                <div className="mobile-card-list">
                   {deptStats.map((d) => (
-                    <tr key={d.dept} className="clickable" onClick={onGoToAudit}>
-                      <td style={{ fontWeight: 500 }}>{d.name}</td>
-                      <td className="right mono">{d.count}</td>
-                      <td className="right tabular" style={{ color: 'var(--on-surface-variant)' }}>
-                        {formatMkd(d.net)}
-                      </td>
-                      <td className="right tabular" style={{ fontWeight: 600 }}>
-                        {formatMkd(d.total)}
-                      </td>
-                      <td className="right">
+                    <button key={d.dept} className="mobile-list-row" onClick={onGoToAudit}>
+                      <div className="mobile-list-row-top">
+                        <span className="display" style={{ fontSize: '13px', fontWeight: 600 }}>
+                          {d.name}
+                        </span>
                         {d.flagged ? (
                           <span className="pill pill-amber">ДДВ проверка</span>
                         ) : (
                           <span className="pill pill-emerald">Потврдено</span>
                         )}
-                      </td>
-                    </tr>
+                      </div>
+                      <div className="mobile-metrics-3">
+                        <div className="mobile-metric-cell">
+                          <span className="mobile-metric-label">Фактури</span>
+                          <span className="mobile-metric-val mono">{d.count}</span>
+                        </div>
+                        <div className="mobile-metric-cell">
+                          <span className="mobile-metric-label">Основица</span>
+                          <span className="mobile-metric-val tabular" style={{ color: 'var(--on-surface-variant)' }}>
+                            {formatMkd(d.net)}
+                          </span>
+                        </div>
+                        <div className="mobile-metric-cell" style={{ textAlign: 'right' }}>
+                          <span className="mobile-metric-label">Вкупно (МКД)</span>
+                          <span className="mobile-metric-val tabular">{formatMkd(d.total)}</span>
+                        </div>
+                      </div>
+                    </button>
                   ))}
-                </tbody>
-              </table>
+                </div>
+              </>
             )}
           </div>
 
