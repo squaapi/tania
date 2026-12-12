@@ -47,8 +47,14 @@ class CreateMemberRequest(BaseModel):
     role: str = "Член на тимот"
 
 
+class CreateThreadRequest(BaseModel):
+    org_id: str = "glavna-organizacija"
+    title: str = "Нова ставка"
+
+
 class ChatRequest(BaseModel):
     org_id: str = "glavna-organizacija"
+    thread_id: str | None = None
     actor: str = "Администратор"
     message: str
 
@@ -138,9 +144,23 @@ def delete_inv(invoice_id: str, org_id: str = "glavna-organizacija", actor: str 
     return {"ok": True, "state": db.serialize_workspace_state(org_id)}
 
 
+@app.post("/api/audit/threads")
+def create_thread(req: CreateThreadRequest) -> dict[str, Any]:
+    thread = db.create_audit_thread(req.org_id, req.title)
+    return {"ok": True, "thread": thread, "state": db.serialize_workspace_state(req.org_id)}
+
+
+@app.delete("/api/audit/threads/{thread_id}")
+def delete_thread(thread_id: str, org_id: str = "glavna-organizacija") -> dict[str, Any]:
+    ok = db.delete_audit_thread(thread_id, org_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Ставката не е пронајдена.")
+    return {"ok": True, "state": db.serialize_workspace_state(org_id)}
+
+
 @app.delete("/api/audit/chat")
-def clear_chat(org_id: str = "glavna-organizacija") -> dict[str, Any]:
-    db.clear_chat_messages(org_id)
+def clear_chat(org_id: str = "glavna-organizacija", thread_id: str | None = None) -> dict[str, Any]:
+    db.clear_chat_messages(org_id, thread_id=thread_id)
     return {"ok": True, "state": db.serialize_workspace_state(org_id)}
 
 
@@ -695,9 +715,11 @@ def export_invoices_csv(org_id: str = "glavna-organizacija") -> StreamingRespons
 @app.post("/api/audit/chat")
 async def audit_chat(req: ChatRequest) -> dict[str, Any]:
     masked_prompt, masked_entities = await litellm_client.detect_and_mask_pii(req.message)
+    thread_id = req.thread_id or db.ensure_default_thread(req.org_id)
 
     db.add_chat_message(
         org_id=req.org_id,
+        thread_id=thread_id,
         role="user",
         author=req.actor,
         text=req.message,
@@ -714,8 +736,8 @@ async def audit_chat(req: ChatRequest) -> dict[str, Any]:
     recent_msgs = [
         dict(r)
         for r in conn.execute(
-            "SELECT role, text FROM chat_messages WHERE org_id = ? ORDER BY created_at DESC LIMIT 6",
-            (req.org_id,),
+            "SELECT role, text FROM chat_messages WHERE org_id = ? AND thread_id = ? ORDER BY created_at DESC LIMIT 6",
+            (req.org_id, thread_id),
         ).fetchall()
     ]
     conn.close()
@@ -815,6 +837,7 @@ async def audit_chat(req: ChatRequest) -> dict[str, Any]:
 
     db.add_chat_message(
         org_id=req.org_id,
+        thread_id=thread_id,
         role="assistant",
         author="Tania",
         text=answer,
@@ -835,6 +858,7 @@ async def audit_chat(req: ChatRequest) -> dict[str, Any]:
 
     return {
         "ok": True,
+        "threadId": thread_id,
         "answer": answer,
         "citations": citations[:4],
         "sql": safe_sql_logged,

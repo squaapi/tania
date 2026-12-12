@@ -12,11 +12,8 @@ import {
   Upload,
   Loader2,
   Trash2,
-  CheckCircle2,
   Search,
-  CheckSquare,
-  Square,
-  Clock,
+  Plus,
 } from 'lucide-react';
 import { formatMkd } from '../data/config';
 import { SpendTimelineChart, CategoryBarsChart } from './Charts';
@@ -29,10 +26,8 @@ const QUICK_PROMPTS = [
 ];
 
 export default function AuditView({
+  activeThread,
   invoices,
-  files,
-  syncedTasks,
-  auditLogs,
   metrics,
   messages,
   sendingChat,
@@ -43,12 +38,10 @@ export default function AuditView({
   statusFilter,
   setStatusFilter,
   onSendMessage,
+  onCreateThread,
   onClearChat,
   onUploadFile,
-  onApproveRevision,
-  onToggleTask,
   onInspectScan,
-  onInspectFile,
   onInspectFileByName,
   onOpenPiiAudit,
   onExportCsv,
@@ -61,7 +54,7 @@ export default function AuditView({
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages.length, sendingChat]);
+  }, [messages.length, sendingChat, activeThread?.id]);
 
   const totalPayables = metrics?.totalPayables ?? 0;
   const reconciledVat = metrics?.reconciledVat ?? 0;
@@ -70,9 +63,9 @@ export default function AuditView({
   const totalDocs = metrics?.totalDocumentsCount ?? 0;
   const timeline = metrics?.timeline ?? [];
 
-  const flaggedInvoices = invoices.filter((inv) => inv.status !== 'Потврдено');
-  const verifiedInvoicesCount = invoices.length - flaggedInvoices.length;
-  const openTasksCount = (syncedTasks || []).filter((t) => !t.done).length;
+  const flaggedCount = invoices.filter((inv) => inv.status !== 'Потврдено').length;
+  const verifiedCount = invoices.length - flaggedCount;
+  const latestInvoice = invoices[0] || null;
 
   const cats = metrics?.categories ?? { CLOUD: 0, LOGIS: 0, LEGAL: 0, UTIL: 0, OTHER: 0 };
   const categories = [
@@ -125,21 +118,24 @@ export default function AuditView({
       />
 
       <div className="split-workspace">
-        {/* Централен панел: Разговор за ревизија */}
+        {/* Централен панел: Тековен Qwen4 разговор */}
         <section className="audit-center">
           <header className="topbar" style={{ padding: '0 18px' }}>
             <div className="topbar-left">
-              <span className="topbar-title">Ревизија на документи и ДДВ</span>
+              <span className="topbar-title">{activeThread?.title || 'Нова ставка'}</span>
             </div>
             <div className="topbar-right">
+              <button className="icon-btn" onClick={onCreateThread} title="Нова ставка (нов разговор)">
+                <Plus size={14} />
+              </button>
               {messages.length > 0 && (
-                <button className="icon-btn" onClick={onClearChat} title="Исчисти историја на разговор">
+                <button className="icon-btn" onClick={onClearChat} title="Исчисти тековен разговор">
                   <Trash2 size={14} />
                 </button>
               )}
               <button className="shield-pill" onClick={onOpenPiiAudit}>
                 <ShieldCheck size={14} />
-                <span>PII Заштита · gliner-ner</span>
+                <span>PII Заштита</span>
               </button>
             </div>
           </header>
@@ -158,10 +154,9 @@ export default function AuditView({
                   </span>
                 </div>
                 <p style={{ margin: 0, fontSize: '13px', lineHeight: '20px', color: 'var(--on-surface-variant)' }}>
-                  Прикачете скенирана фактура (<span className="mono">.png/.jpg/.pdf</span>) или табела (
-                  <span className="mono">.csv/.txt</span>) за автоматски македонски OCR,{' '}
-                  <span className="mono">gliner-ner</span> анонимизација на лични податоци и индексирање во SQLite.
-                  Имињата на фирмите и датумите остануваат зачувани.
+                  Ова е посебна ставка за разговор со <span className="mono">qwen4-13</span> врз вашите прикачени
+                  документи и Бизнис Табла. Личните податоци автоматски се маскираат, а имињата на фирмите и датумите
+                  остануваат точни.
                 </p>
                 <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', paddingTop: '4px' }}>
                   <button
@@ -170,7 +165,7 @@ export default function AuditView({
                     disabled={uploadingFile}
                   >
                     <Upload size={12} />
-                    <span>Прикачи прв документ / фактура</span>
+                    <span>Прикачи документ / фактура</span>
                   </button>
                 </div>
               </div>
@@ -308,7 +303,7 @@ export default function AuditView({
           </form>
         </section>
 
-        {/* Десен панел: Бизнис Табла и Тековни ставки */}
+        {/* Десен панел: Чиста Бизнис Табла */}
         <section className="audit-right">
           <header className="topbar" style={{ padding: '0 20px' }}>
             <div className="topbar-left">
@@ -345,7 +340,6 @@ export default function AuditView({
           </header>
 
           <div className="audit-canvas-scroll">
-            {/* 4 KPI картички */}
             <div className="mini-kpi-grid">
               <div className="card mini-kpi">
                 <div className="kpi-top">
@@ -392,109 +386,6 @@ export default function AuditView({
               </div>
             </div>
 
-            {/* Тековни ставки за преглед: Сите отворени ДДВ ознаки + Синхронизирани задачи од Транскрипција */}
-            {(flaggedInvoices.length > 0 || (syncedTasks && syncedTasks.length > 0)) && (
-              <div className="card" style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
-                  <div className="card-title" style={{ fontSize: '13.5px' }}>
-                    Тековни ставки за акција
-                  </div>
-                  <div style={{ display: 'flex', gap: '6px' }}>
-                    {flaggedInvoices.length > 0 && (
-                      <span className="pill pill-amber mono">{flaggedInvoices.length} ДДВ ознаки</span>
-                    )}
-                    {openTasksCount > 0 && (
-                      <span className="pill pill-neutral mono">{openTasksCount} задачи од состаноци</span>
-                    )}
-                  </div>
-                </div>
-
-                {/* Отворени ДДВ ознаки */}
-                {flaggedInvoices.map((inv) => (
-                  <div
-                    key={`flag-${inv.id}`}
-                    style={{
-                      padding: '10px 12px',
-                      borderRadius: 'var(--radius-md)',
-                      background: 'var(--amber-container)',
-                      border: '1px solid var(--amber-border)',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: '10px',
-                      flexWrap: 'wrap',
-                    }}
-                  >
-                    <div style={{ flex: 1, minWidth: '200px' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '2px' }}>
-                        <AlertTriangle size={13} style={{ color: 'var(--amber)', flexShrink: 0 }} />
-                        <span className="mono" style={{ fontWeight: 600, fontSize: '12px' }}>
-                          {inv.id}
-                        </span>
-                        <span style={{ fontWeight: 600, fontSize: '12px' }}>{inv.vendor}</span>
-                        <span className="mono" style={{ fontSize: '11px', color: 'var(--on-amber-container)' }}>
-                          Разлика: {formatMkd(inv.variance)} МКД
-                        </span>
-                      </div>
-                      <div style={{ fontSize: '11.5px', color: 'var(--on-surface-variant)' }}>
-                        {inv.reviewNote}
-                      </div>
-                    </div>
-                    <div style={{ display: 'flex', gap: '6px', flexShrink: 0 }}>
-                      <button className="btn btn-sm" onClick={() => onInspectScan(inv)}>
-                        Детали
-                      </button>
-                      <button className="btn btn-sm btn-emerald" onClick={() => onApproveRevision(inv.id)}>
-                        <CheckCircle2 size={12} /> Потврди
-                      </button>
-                    </div>
-                  </div>
-                ))}
-
-                {/* Синхронизирани задачи од Транскрипција */}
-                {(syncedTasks || []).map((task) => (
-                  <button
-                    key={`${task.recId}-${task.id}`}
-                    onClick={() => onToggleTask(task.recId, task.id)}
-                    style={{
-                      padding: '9px 12px',
-                      borderRadius: 'var(--radius-md)',
-                      background: 'var(--surface-low)',
-                      border: '1px solid var(--outline-variant)',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: '10px',
-                      cursor: 'pointer',
-                      textAlign: 'left',
-                      opacity: task.done ? 0.62 : 1,
-                    }}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
-                      {task.done ? (
-                        <CheckSquare size={14} style={{ color: 'var(--emerald)', flexShrink: 0 }} />
-                      ) : (
-                        <Square size={14} style={{ color: 'var(--outline)', flexShrink: 0 }} />
-                      )}
-                      <span
-                        style={{
-                          fontSize: '12px',
-                          fontWeight: 500,
-                          textDecoration: task.done ? 'line-through' : 'none',
-                        }}
-                      >
-                        {task.label}
-                      </span>
-                    </div>
-                    <span className="mono" style={{ fontSize: '10.5px', color: 'var(--outline)', flexShrink: 0 }}>
-                      {task.recId}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            )}
-
-            {/* Графикони */}
             <div className="audit-charts-grid">
               <div className="card" style={{ padding: '14px 16px' }}>
                 <div className="card-header" style={{ marginBottom: '6px' }}>
@@ -525,11 +416,10 @@ export default function AuditView({
               </div>
             </div>
 
-            {/* Табела со фактури + Филтри и Пребарување */}
             <div className="card" style={{ overflow: 'hidden' }}>
               <div
                 style={{
-                  padding: '12px 14px',
+                  padding: '10px 14px',
                   borderBottom: '1px solid var(--outline-variant)',
                   display: 'flex',
                   alignItems: 'center',
@@ -549,13 +439,13 @@ export default function AuditView({
                     className={`filter-pill ${statusFilter === 'FLAGGED' ? 'active' : ''}`}
                     onClick={() => setStatusFilter('FLAGGED')}
                   >
-                    ДДВ проверка ({flaggedInvoices.length})
+                    ДДВ проверка ({flaggedCount})
                   </button>
                   <button
                     className={`filter-pill ${statusFilter === 'VERIFIED' ? 'active' : ''}`}
                     onClick={() => setStatusFilter('VERIFIED')}
                   >
-                    Потврдено ({verifiedInvoicesCount})
+                    Потврдено ({verifiedCount})
                   </button>
                 </div>
 
@@ -568,7 +458,7 @@ export default function AuditView({
                     borderRadius: 'var(--radius-full)',
                     border: '1px solid var(--outline-variant)',
                     background: 'var(--surface-low)',
-                    minWidth: '190px',
+                    minWidth: '180px',
                   }}
                 >
                   <Search size={12} style={{ color: 'var(--outline)' }} />
@@ -577,7 +467,7 @@ export default function AuditView({
                     style={{ fontSize: '11.5px' }}
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Пребарај добавувач / фактура…"
+                    placeholder="Пребарај фактура…"
                   />
                 </div>
               </div>
@@ -659,96 +549,34 @@ export default function AuditView({
               )}
             </div>
 
-            {/* Последни OCR документи & Тековни активности */}
-            <div className="audit-charts-grid">
-              <div className="card" style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                  <div className="card-title" style={{ fontSize: '13px' }}>
-                    Последни OCR документи
-                  </div>
-                  <span className="mono" style={{ fontSize: '10.5px', color: 'var(--outline)' }}>
-                    {(files || []).length} вкупно
-                  </span>
+            {latestInvoice && (
+              <div className="card ocr-preview-card">
+                <div className="ocr-thumb">
+                  <div className="ocr-line" style={{ width: '65%' }} />
+                  <div className="ocr-line" style={{ width: '90%' }} />
+                  <div className={`ocr-line ${latestInvoice.status === 'Потврдено' ? 'emerald' : 'amber'}`} style={{ width: '100%' }} />
+                  <div className="ocr-line" style={{ width: '75%' }} />
                 </div>
-                {!files || files.length === 0 ? (
-                  <div style={{ fontSize: '12px', color: 'var(--outline)', padding: '8px 0' }}>
-                    Нема прикачени документи.
-                  </div>
-                ) : (
-                  files.slice(0, 5).map((doc) => (
-                    <button
-                      key={doc.id}
-                      onClick={() => onInspectFile(doc)}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: '8px',
-                        padding: '8px 10px',
-                        borderRadius: 'var(--radius-sm)',
-                        border: '1px solid var(--outline-variant)',
-                        background: 'var(--surface-low)',
-                        cursor: 'pointer',
-                        textAlign: 'left',
-                      }}
-                    >
-                      <div style={{ minWidth: 0 }}>
-                        <div style={{ fontSize: '12px', fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                          {doc.name}
-                        </div>
-                        <div className="mono" style={{ fontSize: '10px', color: 'var(--outline)' }}>
-                          {doc.meta} · {doc.maskedEntities?.length || 0} PII
-                        </div>
-                      </div>
-                      <span className="pill pill-emerald" style={{ fontSize: '10px', padding: '1px 6px' }}>
-                        Прегледај
-                      </span>
-                    </button>
-                  ))
-                )}
-              </div>
 
-              <div className="card" style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                  <div className="card-title" style={{ fontSize: '13px' }}>
-                    Тековни активности
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '3px', flexWrap: 'wrap' }}>
+                    <strong className="display" style={{ fontSize: '13px' }}>
+                      Последен OCR запис · {latestInvoice.file}
+                    </strong>
+                    <span className="pill pill-emerald mono" style={{ fontSize: '10px', padding: '1px 6px' }}>
+                      {latestInvoice.ocrConf}
+                    </span>
                   </div>
-                  <button className="btn btn-sm" style={{ padding: '2px 8px', fontSize: '10.5px' }} onClick={onOpenPiiAudit}>
-                    Цел дневник
-                  </button>
+                  <div style={{ fontSize: '12px', color: 'var(--on-surface-variant)' }}>
+                    {latestInvoice.reviewNote}
+                  </div>
                 </div>
-                {!auditLogs || auditLogs.length === 0 ? (
-                  <div style={{ fontSize: '12px', color: 'var(--outline)', padding: '8px 0' }}>
-                    Нема евидентирани активности.
-                  </div>
-                ) : (
-                  auditLogs.slice(0, 5).map((log) => (
-                    <div
-                      key={log.id}
-                      style={{
-                        padding: '7px 9px',
-                        borderRadius: 'var(--radius-sm)',
-                        border: '1px solid var(--outline-variant)',
-                        background: 'var(--surface-low)',
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: '3px',
-                      }}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '10.5px' }}>
-                        <span style={{ fontWeight: 600 }}>{log.extension} · {log.actor}</span>
-                        <span className="mono" style={{ color: 'var(--outline)', display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
-                          <Clock size={10} /> {log.time}
-                        </span>
-                      </div>
-                      <div style={{ fontSize: '11.5px', color: 'var(--on-surface-variant)', lineHeight: '16px' }}>
-                        {log.action}
-                      </div>
-                    </div>
-                  ))
-                )}
+
+                <button className="btn btn-sm" onClick={() => onInspectScan(latestInvoice)}>
+                  Прегледај
+                </button>
               </div>
-            </div>
+            )}
           </div>
         </section>
       </div>

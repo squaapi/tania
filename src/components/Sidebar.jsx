@@ -40,6 +40,11 @@ export default function Sidebar({
   onDeleteOrg,
   activeExt,
   onSelectExt,
+  auditThreads,
+  activeThreadId,
+  onSelectThread,
+  onCreateThread,
+  onDeleteThread,
   files,
   onInspectFile,
   onUploadFile,
@@ -207,23 +212,128 @@ export default function Sidebar({
               const isEnabled = activeOrg.enabledExtensions.includes(ext.id);
               const isActive = activeExt === ext.id;
               return (
-                <button
-                  key={ext.id}
-                  className={`nav-item ${isActive ? 'active' : ''} ${!isEnabled ? 'disabled-ext' : ''}`}
-                  onClick={() => onSelectExt(ext.id)}
-                >
-                  <Icon size={15} style={{ flexShrink: 0 }} />
-                  <span className="nav-item-label">{ext.label}</span>
-                  {!isEnabled ? (
-                    <span className="pill pill-neutral" style={{ fontSize: '10px', padding: '1px 6px' }}>
-                      {ext.id === 'customer-care' ? 'Фаза 2' : 'Додај'}
-                    </span>
-                  ) : ext.id === 'transcribe' ? (
-                    <span className="pill pill-emerald" style={{ fontSize: '10px', padding: '1px 6px' }}>
-                      Активно
-                    </span>
-                  ) : null}
-                </button>
+                <div key={ext.id} style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                  <button
+                    className={`nav-item ${isActive ? 'active' : ''} ${!isEnabled ? 'disabled-ext' : ''}`}
+                    onClick={() => onSelectExt(ext.id)}
+                  >
+                    <Icon size={15} style={{ flexShrink: 0 }} />
+                    <span className="nav-item-label">{ext.label}</span>
+                    {!isEnabled ? (
+                      <span className="pill pill-neutral" style={{ fontSize: '10px', padding: '1px 6px' }}>
+                        {ext.id === 'customer-care' ? 'Фаза 2' : 'Додај'}
+                      </span>
+                    ) : ext.id === 'transcribe' ? (
+                      <span className="pill pill-emerald" style={{ fontSize: '10px', padding: '1px 6px' }}>
+                        Активно
+                      </span>
+                    ) : null}
+                  </button>
+
+                  {/* Под-табови за секој Qwen4 разговор под Ревизија + Нова ставка */}
+                  {ext.id === 'audit' && isEnabled && (
+                    <div
+                      style={{
+                        marginLeft: '16px',
+                        paddingLeft: '10px',
+                        borderLeft: '1px solid var(--outline-variant)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '2px',
+                        marginTop: '2px',
+                        marginBottom: '4px',
+                      }}
+                    >
+                      {(auditThreads || []).map((thr) => {
+                        const isThrActive = activeExt === 'audit' && activeThreadId === thr.id;
+                        return (
+                          <div
+                            key={thr.id}
+                            style={{ display: 'flex', alignItems: 'center', gap: '2px' }}
+                          >
+                            <button
+                              onClick={() => onSelectThread(thr.id)}
+                              title={thr.title}
+                              style={{
+                                flex: 1,
+                                minWidth: 0,
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '6px',
+                                padding: '5px 8px',
+                                borderRadius: 'var(--radius-sm)',
+                                border: isThrActive
+                                  ? '1px solid var(--outline-variant)'
+                                  : '1px solid transparent',
+                                background: isThrActive ? 'var(--surface-low)' : 'transparent',
+                                color: isThrActive ? 'var(--on-surface)' : 'var(--on-surface-variant)',
+                                fontSize: '11.5px',
+                                fontWeight: isThrActive ? 600 : 400,
+                                cursor: 'pointer',
+                                textAlign: 'left',
+                              }}
+                            >
+                              <span
+                                style={{
+                                  width: '5px',
+                                  height: '5px',
+                                  borderRadius: '9999px',
+                                  background: isThrActive ? 'var(--emerald)' : 'var(--outline)',
+                                  opacity: isThrActive ? 1 : 0.45,
+                                  flexShrink: 0,
+                                }}
+                              />
+                              <span
+                                style={{
+                                  whiteSpace: 'nowrap',
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                }}
+                              >
+                                {thr.title}
+                              </span>
+                            </button>
+                            {(auditThreads || []).length > 1 && (
+                              <button
+                                className="icon-btn"
+                                style={{ width: '20px', height: '20px', color: 'var(--outline)' }}
+                                title="Избриши ставка"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onDeleteThread(thr.id);
+                                }}
+                              >
+                                <Trash2 size={11} />
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+
+                      <button
+                        onClick={onCreateThread}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '5px',
+                          padding: '5px 8px',
+                          marginTop: '2px',
+                          borderRadius: 'var(--radius-sm)',
+                          border: '1px dashed var(--outline-variant)',
+                          background: 'transparent',
+                          color: 'var(--outline)',
+                          fontSize: '11px',
+                          fontWeight: 500,
+                          cursor: 'pointer',
+                          textAlign: 'left',
+                        }}
+                      >
+                        <Plus size={12} />
+                        <span>Нова ставка</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
               );
             })}
           </nav>

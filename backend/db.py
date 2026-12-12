@@ -128,9 +128,18 @@ def init_db() -> None:
             created_at REAL NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS audit_threads (
+            id TEXT PRIMARY KEY,
+            org_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS chat_messages (
             id TEXT PRIMARY KEY,
             org_id TEXT NOT NULL,
+            thread_id TEXT,
             role TEXT NOT NULL,
             author TEXT NOT NULL,
             time TEXT NOT NULL,
@@ -204,6 +213,11 @@ def init_db() -> None:
             "INSERT INTO schema_migrations (id, applied_at) VALUES ('v2_purge_legacy_demo_data', ?)",
             (time.time(),),
         )
+
+    # Safe migration: add thread_id to existing chat_messages table on persistent RepoRun DB
+    chat_cols = [r["name"] for r in cur.execute("PRAGMA table_info(chat_messages)").fetchall()]
+    if "thread_id" not in chat_cols:
+        cur.execute("ALTER TABLE chat_messages ADD COLUMN thread_id TEXT")
 
     org_count = cur.execute("SELECT COUNT(*) FROM organizations").fetchone()[0]
     if org_count == 0:
@@ -355,7 +369,7 @@ def delete_organization(org_id: str) -> tuple[bool, str]:
     for rec in conn.execute("SELECT file_path FROM recordings WHERE org_id = ?", (org_id,)).fetchall():
         if rec["file_path"]:
             Path(rec["file_path"]).unlink(missing_ok=True)
-    for tbl in ("chunks", "documents", "invoices", "chat_messages", "audit_logs", "recordings", "members"):
+    for tbl in ("chunks", "documents", "invoices", "chat_messages", "audit_threads", "audit_logs", "recordings", "members"):
         conn.execute(f"DELETE FROM {tbl} WHERE org_id = ?", (org_id,))
     conn.execute("DELETE FROM organizations WHERE id = ?", (org_id,))
     conn.commit()
@@ -454,9 +468,73 @@ def delete_invoice(invoice_id: str, org_id: str) -> str | None:
     return str(row["vendor"])
 
 
-def clear_chat_messages(org_id: str) -> None:
+def ensure_default_thread(org_id: str) -> str:
     conn = get_conn()
-    conn.execute("DELETE FROM chat_messages WHERE org_id = ?", (org_id,))
+    row = conn.execute(
+        "SELECT id FROM audit_threads WHERE org_id = ? ORDER BY updated_at DESC LIMIT 1",
+        (org_id,),
+    ).fetchone()
+    if row:
+        tid = str(row["id"])
+        conn.execute(
+            "UPDATE chat_messages SET thread_id = ? WHERE org_id = ? AND (thread_id IS NULL OR thread_id = '')",
+            (tid, org_id),
+        )
+        conn.commit()
+        conn.close()
+        return tid
+    tid = f"thr-{int(time.time() * 1000)}"
+    now = time.time()
+    conn.execute(
+        "INSERT INTO audit_threads (id, org_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+        (tid, org_id, "Нова ставка", now, now),
+    )
+    conn.execute(
+        "UPDATE chat_messages SET thread_id = ? WHERE org_id = ? AND (thread_id IS NULL OR thread_id = '')",
+        (tid, org_id),
+    )
+    conn.commit()
+    conn.close()
+    return tid
+
+
+def create_audit_thread(org_id: str, title: str = "Нова ставка") -> dict[str, Any]:
+    tid = f"thr-{int(time.time() * 1000)}"
+    now = time.time()
+    clean_title = (title or "Нова ставка").strip()[:48] or "Нова ставка"
+    conn = get_conn()
+    conn.execute(
+        "INSERT INTO audit_threads (id, org_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+        (tid, org_id, clean_title, now, now),
+    )
+    conn.commit()
+    conn.close()
+    return {"id": tid, "orgId": org_id, "title": clean_title, "messageCount": 0}
+
+
+def delete_audit_thread(thread_id: str, org_id: str) -> bool:
+    conn = get_conn()
+    row = conn.execute(
+        "SELECT id FROM audit_threads WHERE id = ? AND org_id = ?", (thread_id, org_id)
+    ).fetchone()
+    if not row:
+        conn.close()
+        return False
+    conn.execute("DELETE FROM chat_messages WHERE thread_id = ? AND org_id = ?", (thread_id, org_id))
+    conn.execute("DELETE FROM audit_threads WHERE id = ? AND org_id = ?", (thread_id, org_id))
+    conn.commit()
+    conn.close()
+    ensure_default_thread(org_id)
+    return True
+
+
+def clear_chat_messages(org_id: str, thread_id: str | None = None) -> None:
+    conn = get_conn()
+    if thread_id:
+        conn.execute("DELETE FROM chat_messages WHERE org_id = ? AND thread_id = ?", (org_id, thread_id))
+        conn.execute("UPDATE audit_threads SET title = 'Нова ставка', updated_at = ? WHERE id = ?", (time.time(), thread_id))
+    else:
+        conn.execute("DELETE FROM chat_messages WHERE org_id = ?", (org_id,))
     conn.commit()
     conn.close()
 
@@ -466,18 +544,22 @@ def add_chat_message(
     role: str,
     author: str,
     text: str,
+    thread_id: str | None = None,
     sql_query: str | None = None,
     sql_result: dict[str, Any] | None = None,
     citations: list[str] | None = None,
     masked_count: int = 0,
 ) -> dict[str, Any]:
-    now = datetime.now()
-    msg_id = f"msg-{int(time.time() * 1000)}-{role[0]}"
+    tid = thread_id or ensure_default_thread(org_id)
+    now_dt = datetime.now()
+    now_ts = time.time()
+    msg_id = f"msg-{int(now_ts * 1000)}-{role[0]}"
     entry = {
         "id": msg_id,
+        "threadId": tid,
         "role": role,
         "author": author,
-        "time": now.strftime("%H:%M"),
+        "time": now_dt.strftime("%H:%M"),
         "text": text,
         "sql": sql_query,
         "sqlResult": sql_result,
@@ -485,15 +567,36 @@ def add_chat_message(
         "maskedCount": masked_count,
     }
     conn = get_conn()
+    # Ensure thread exists
+    thr = conn.execute("SELECT title FROM audit_threads WHERE id = ? AND org_id = ?", (tid, org_id)).fetchone()
+    if not thr:
+        conn.execute(
+            "INSERT INTO audit_threads (id, org_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+            (tid, org_id, "Нова ставка", now_ts, now_ts),
+        )
+        thr_title = "Нова ставка"
+    else:
+        thr_title = str(thr["title"])
+
+    # Auto-title thread from the first user prompt
+    if role == "user" and thr_title in ("Нова ставка", "Нова ревизија"):
+        auto_title = text.strip().replace("\n", " ")[:40]
+        if len(text.strip()) > 40:
+            auto_title = auto_title.rstrip() + "…"
+        conn.execute("UPDATE audit_threads SET title = ?, updated_at = ? WHERE id = ?", (auto_title, now_ts, tid))
+    else:
+        conn.execute("UPDATE audit_threads SET updated_at = ? WHERE id = ?", (now_ts, tid))
+
     conn.execute(
         """
         INSERT INTO chat_messages
-        (id, org_id, role, author, time, text, sql_query, sql_result_json, citations_json, masked_count, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (id, org_id, thread_id, role, author, time, text, sql_query, sql_result_json, citations_json, masked_count, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             msg_id,
             org_id,
+            tid,
             role,
             author,
             entry["time"],
@@ -502,7 +605,7 @@ def add_chat_message(
             json.dumps(sql_result) if sql_result is not None else None,
             json.dumps(citations or []),
             masked_count,
-            time.time(),
+            now_ts,
         ),
     )
     conn.commit()
@@ -612,7 +715,15 @@ def serialize_workspace_state(org_id: str) -> dict[str, Any]:
     if not any(o["id"] == org_id for o in orgs) and orgs:
         org_id = orgs[0]["id"]
 
+    default_tid = ensure_default_thread(org_id)
+
     conn = get_conn()
+    thread_rows = [
+        dict(r)
+        for r in conn.execute(
+            "SELECT * FROM audit_threads WHERE org_id = ? ORDER BY updated_at DESC", (org_id,)
+        ).fetchall()
+    ]
     member_rows = [
         dict(r)
         for r in conn.execute(
@@ -634,7 +745,7 @@ def serialize_workspace_state(org_id: str) -> dict[str, Any]:
     msg_rows = [
         dict(r)
         for r in conn.execute(
-            "SELECT * FROM chat_messages WHERE org_id = ? ORDER BY created_at ASC LIMIT 80", (org_id,)
+            "SELECT * FROM chat_messages WHERE org_id = ? ORDER BY created_at ASC LIMIT 200", (org_id,)
         ).fetchall()
     ]
     log_rows = [
@@ -763,20 +874,35 @@ def serialize_workspace_state(org_id: str) -> dict[str, Any]:
     sorted_dates = sorted(date_totals.items(), key=lambda kv: _parse_date_sort_key(kv[0]))
     timeline = [{"label": k, "spend": round(v)} for k, v in sorted_dates[-10:]]
 
-    chat_messages = [
+    chat_by_thread: dict[str, list[dict[str, Any]]] = {str(t["id"]): [] for t in thread_rows}
+    for m in msg_rows:
+        tid = str(m.get("thread_id") or default_tid)
+        if tid not in chat_by_thread:
+            chat_by_thread[tid] = []
+        chat_by_thread[tid].append(
+            {
+                "id": m["id"],
+                "threadId": tid,
+                "role": m["role"],
+                "author": m["author"],
+                "time": m["time"],
+                "text": m["text"],
+                "sql": m["sql_query"],
+                "sqlResult": json.loads(m["sql_result_json"]) if m["sql_result_json"] else None,
+                "citations": json.loads(m["citations_json"] or "[]"),
+                "maskedCount": m["masked_count"],
+            }
+        )
+
+    audit_threads = [
         {
-            "id": m["id"],
-            "role": m["role"],
-            "author": m["author"],
-            "time": m["time"],
-            "text": m["text"],
-            "sql": m["sql_query"],
-            "sqlResult": json.loads(m["sql_result_json"]) if m["sql_result_json"] else None,
-            "citations": json.loads(m["citations_json"] or "[]"),
-            "maskedCount": m["masked_count"],
+            "id": t["id"],
+            "title": t["title"],
+            "messageCount": len(chat_by_thread.get(str(t["id"]), [])),
         }
-        for m in msg_rows
+        for t in thread_rows
     ]
+    active_default_msgs = chat_by_thread.get(str(thread_rows[0]["id"]), []) if thread_rows else []
 
     recordings = []
     synced_tasks = []
@@ -830,7 +956,9 @@ def serialize_workspace_state(org_id: str) -> dict[str, Any]:
         "members": members,
         "documents": documents,
         "invoices": invoices,
-        "chatMessages": chat_messages,
+        "auditThreads": audit_threads,
+        "chatMessagesByThread": chat_by_thread,
+        "chatMessages": active_default_msgs,
         "auditLogs": audit_logs,
         "recordings": recordings,
         "syncedTasks": synced_tasks,

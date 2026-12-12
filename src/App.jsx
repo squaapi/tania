@@ -57,9 +57,10 @@ export default function App() {
   const [files, setFiles] = useState([]);
   const [invoices, setInvoices] = useState([]);
   const [metrics, setMetrics] = useState(null);
-  const [auditMessages, setAuditMessages] = useState([]);
+  const [auditThreads, setAuditThreads] = useState([]);
+  const [activeThreadId, setActiveThreadId] = useState(() => localStorage.getItem('tania_thread_id') || null);
+  const [chatByThread, setChatByThread] = useState({});
   const [recordings, setRecordings] = useState([]);
-  const [syncedTasks, setSyncedTasks] = useState([]);
   const [selectedRecId, setSelectedRecId] = useState(null);
   const [auditLogs, setAuditLogs] = useState([]);
 
@@ -93,7 +94,11 @@ export default function App() {
     localStorage.setItem('tania_ext', activeExt);
   }, [activeExt]);
 
-  const applyServerState = (state) => {
+  useEffect(() => {
+    if (activeThreadId) localStorage.setItem('tania_thread_id', activeThreadId);
+  }, [activeThreadId]);
+
+  const applyServerState = (state, preferredThreadId = null) => {
     if (!state) return;
     if (Array.isArray(state.organizations) && state.organizations.length > 0) {
       setOrgs(state.organizations);
@@ -107,7 +112,18 @@ export default function App() {
     }
     if (Array.isArray(state.documents)) setFiles(state.documents);
     if (Array.isArray(state.invoices)) setInvoices(state.invoices);
-    if (Array.isArray(state.chatMessages)) setAuditMessages(state.chatMessages);
+    if (Array.isArray(state.auditThreads)) {
+      setAuditThreads(state.auditThreads);
+      const targetId = preferredThreadId || activeThreadId;
+      if (targetId && state.auditThreads.some((t) => t.id === targetId)) {
+        setActiveThreadId(targetId);
+      } else if (state.auditThreads.length > 0) {
+        setActiveThreadId(state.auditThreads[0].id);
+      }
+    }
+    if (state.chatMessagesByThread && typeof state.chatMessagesByThread === 'object') {
+      setChatByThread(state.chatMessagesByThread);
+    }
     if (Array.isArray(state.auditLogs)) setAuditLogs(state.auditLogs);
     if (Array.isArray(state.recordings)) {
       setRecordings(state.recordings);
@@ -117,7 +133,6 @@ export default function App() {
         setSelectedRecId(null);
       }
     }
-    if (Array.isArray(state.syncedTasks)) setSyncedTasks(state.syncedTasks);
     if (state.metrics) setMetrics(state.metrics);
   };
 
@@ -292,7 +307,39 @@ export default function App() {
     }
   };
 
-  const handleAuditSendMessage = async (text) => {
+  const handleCreateThread = async () => {
+    try {
+      const res = await fetch('/api/audit/threads', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ org_id: activeOrg.id, title: 'Нова ставка' }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      applyServerState(data.state, data.thread.id);
+      setActiveExt('audit');
+    } catch (err) {
+      showToast(`Грешка: ${err.message}`);
+    }
+  };
+
+  const handleDeleteThread = async (threadId) => {
+    try {
+      const res = await fetch(
+        `/api/audit/threads/${encodeURIComponent(threadId)}?org_id=${encodeURIComponent(activeOrg.id)}`,
+        { method: 'DELETE' }
+      );
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      applyServerState(data.state);
+      showToast('Ставката е избришана');
+    } catch (err) {
+      showToast(`Грешка: ${err.message}`);
+    }
+  };
+
+  const handleAuditSendMessage = async (text, overrideThreadId = null) => {
+    const tid = overrideThreadId || activeThreadId;
     setSendingChat(true);
     try {
       const res = await fetch('/api/audit/chat', {
@@ -300,6 +347,7 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           org_id: activeOrg.id,
+          thread_id: tid,
           actor: activeMember.name,
           message: text,
         }),
@@ -311,7 +359,7 @@ export default function App() {
       const data = await res.json();
       if (data.filterDept) setActiveDept(data.filterDept);
       if (data.filterStatus) setStatusFilter(data.filterStatus);
-      applyServerState(data.state);
+      applyServerState(data.state, data.threadId);
     } catch (err) {
       showToast(`Грешка: ${err.message}`);
     } finally {
@@ -392,13 +440,14 @@ export default function App() {
 
   const handleClearChat = async () => {
     try {
-      const res = await fetch(`/api/audit/chat?org_id=${encodeURIComponent(activeOrg.id)}`, {
-        method: 'DELETE',
-      });
+      const url = activeThreadId
+        ? `/api/audit/chat?org_id=${encodeURIComponent(activeOrg.id)}&thread_id=${encodeURIComponent(activeThreadId)}`
+        : `/api/audit/chat?org_id=${encodeURIComponent(activeOrg.id)}`;
+      const res = await fetch(url, { method: 'DELETE' });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
-      applyServerState(data.state);
-      showToast('Историјата на разговор е исчистена');
+      applyServerState(data.state, activeThreadId);
+      showToast('Разговорот е исчистен');
     } catch (err) {
       showToast(`Грешка: ${err.message}`);
     }
@@ -427,7 +476,26 @@ export default function App() {
     }
   };
 
-  const handleSendRecToAudit = (rec) => {
+  const handleSendRecToAudit = async (rec) => {
+    try {
+      const res = await fetch('/api/audit/threads', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ org_id: activeOrg.id, title: `${rec.id}: ${rec.title}` }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        applyServerState(data.state, data.thread.id);
+        setActiveExt('audit');
+        handleAuditSendMessage(
+          `Сумирај ги клучните одлуки и задачи од зачуваниот транскрипт ${rec.id} (${rec.title}).`,
+          data.thread.id
+        );
+        return;
+      }
+    } catch {
+      // Fallback below
+    }
     setActiveExt('audit');
     handleAuditSendMessage(
       `Сумирај ги клучните одлуки и задачи од зачуваниот транскрипт ${rec.id} (${rec.title}).`
@@ -467,6 +535,9 @@ export default function App() {
     window.location.href = `/api/transcribe/${encodeURIComponent(rec.id)}/download`;
   };
 
+  const activeThread = auditThreads.find((t) => t.id === activeThreadId) || auditThreads[0] || null;
+  const activeMessages = activeThread ? chatByThread[activeThread.id] || [] : [];
+
   return (
     <div className="app-shell">
       <Sidebar
@@ -474,6 +545,7 @@ export default function App() {
         activeOrg={activeOrg}
         onSelectOrg={(id) => {
           setActiveOrgId(id);
+          setActiveThreadId(null);
           setActiveDept(null);
           setStatusFilter('ALL');
         }}
@@ -481,6 +553,14 @@ export default function App() {
         onDeleteOrg={handleDeleteOrg}
         activeExt={activeExt}
         onSelectExt={setActiveExt}
+        auditThreads={auditThreads}
+        activeThreadId={activeThread?.id || null}
+        onSelectThread={(tid) => {
+          setActiveThreadId(tid);
+          setActiveExt('audit');
+        }}
+        onCreateThread={handleCreateThread}
+        onDeleteThread={handleDeleteThread}
         files={files}
         onInspectFile={setInspectFile}
         onUploadFile={handleUploadFile}
@@ -514,12 +594,10 @@ export default function App() {
         />
       ) : activeExt === 'audit' ? (
         <AuditView
+          activeThread={activeThread}
           invoices={invoices}
-          files={files}
-          syncedTasks={syncedTasks}
-          auditLogs={auditLogs}
           metrics={metrics}
-          messages={auditMessages}
+          messages={activeMessages}
           sendingChat={sendingChat}
           uploadingFile={uploadingFile}
           backendLive={backendLive}
@@ -528,12 +606,10 @@ export default function App() {
           statusFilter={statusFilter}
           setStatusFilter={setStatusFilter}
           onSendMessage={handleAuditSendMessage}
+          onCreateThread={handleCreateThread}
           onClearChat={handleClearChat}
           onUploadFile={handleUploadFile}
-          onApproveRevision={handleApproveRevision}
-          onToggleTask={handleToggleTask}
           onInspectScan={setOcrModalInvoice}
-          onInspectFile={setInspectFile}
           onInspectFileByName={handleInspectFileByName}
           onOpenPiiAudit={() => setPiiModalOpen(true)}
           onExportCsv={handleExportCsv}
