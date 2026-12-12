@@ -127,21 +127,55 @@ def delete_member_route(member_id: str, org_id: str = "glavna-organizacija") -> 
 
 
 @app.delete("/api/documents/{doc_id}")
-def delete_doc(doc_id: str, org_id: str = "glavna-organizacija", actor: str = "Администратор") -> dict[str, Any]:
-    deleted_name = db.delete_document(doc_id, org_id)
+def delete_doc(
+    doc_id: str,
+    org_id: str = "glavna-organizacija",
+    actor: str = "Администратор",
+    delete_invoices: bool = False,
+    clear_org_description: bool = False,
+) -> dict[str, Any]:
+    deleted_name, deleted_invs = db.delete_document(
+        doc_id,
+        org_id,
+        delete_invoices=delete_invoices,
+        clear_org_description=clear_org_description,
+    )
     if not deleted_name:
         raise HTTPException(status_code=404, detail="Документот не е пронајден.")
-    db.add_audit_log(org_id=org_id, actor=actor, extension="Ревизија", action=f"Избришан документ {deleted_name}")
-    return {"ok": True, "state": db.serialize_workspace_state(org_id)}
+    extras = []
+    if deleted_invs > 0:
+        extras.append(f"избришани {deleted_invs} поврзани фактури")
+    if clear_org_description:
+        extras.append("исчистен опис на организацијата")
+    suffix = f" ({', '.join(extras)})" if extras else ""
+    db.add_audit_log(org_id=org_id, actor=actor, extension="Ревизија", action=f"Избришан документ {deleted_name}{suffix}")
+    return {"ok": True, "deletedInvoicesCount": deleted_invs, "state": db.serialize_workspace_state(org_id)}
 
 
 @app.delete("/api/invoices/{invoice_id}")
-def delete_inv(invoice_id: str, org_id: str = "glavna-organizacija", actor: str = "Администратор") -> dict[str, Any]:
-    vendor = db.delete_invoice(invoice_id, org_id)
+def delete_inv(
+    invoice_id: str,
+    org_id: str = "glavna-organizacija",
+    actor: str = "Администратор",
+    delete_document: bool = False,
+    clear_org_description: bool = False,
+) -> dict[str, Any]:
+    vendor, deleted_docs = db.delete_invoice(
+        invoice_id,
+        org_id,
+        delete_document=delete_document,
+        clear_org_description=clear_org_description,
+    )
     if not vendor:
         raise HTTPException(status_code=404, detail="Фактурата не е пронајдена.")
-    db.add_audit_log(org_id=org_id, actor=actor, extension="Ревизија", action=f"Избришана фактура {invoice_id} ({vendor})")
-    return {"ok": True, "state": db.serialize_workspace_state(org_id)}
+    extras = []
+    if deleted_docs > 0:
+        extras.append("избришана изворна датотека")
+    if clear_org_description:
+        extras.append("исчистен опис на организацијата")
+    suffix = f" ({', '.join(extras)})" if extras else ""
+    db.add_audit_log(org_id=org_id, actor=actor, extension="Ревизија", action=f"Избришана фактура {invoice_id} ({vendor}){suffix}")
+    return {"ok": True, "deletedDocumentsCount": deleted_docs, "state": db.serialize_workspace_state(org_id)}
 
 
 @app.post("/api/audit/threads")

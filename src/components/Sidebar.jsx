@@ -155,27 +155,18 @@ export default function Sidebar({
                     <button
                       className="icon-btn"
                       style={{
-                        width: isConfirming ? 'auto' : '24px',
+                        width: '24px',
                         height: '24px',
-                        padding: isConfirming ? '0 6px' : 0,
-                        fontSize: '10px',
-                        fontWeight: 600,
                         color: 'var(--error)',
-                        background: isConfirming ? 'var(--error-container)' : 'transparent',
                       }}
                       title="Избриши организација"
                       onClick={(e) => {
                         e.stopPropagation();
-                        if (isConfirming) {
-                          onDeleteOrg(org.id);
-                          setConfirmDeleteOrgId(null);
-                          setOrgMenuOpen(false);
-                        } else {
-                          setConfirmDeleteOrgId(org.id);
-                        }
+                        setOrgMenuOpen(false);
+                        onDeleteOrg(org.id);
                       }}
                     >
-                      {isConfirming ? 'Потврди?' : <Trash2 size={12} />}
+                      <Trash2 size={12} />
                     </button>
                   )}
                 </div>
@@ -479,6 +470,7 @@ export default function Sidebar({
                     title={`Избриши член ${m.name}`}
                     onClick={(e) => {
                       e.stopPropagation();
+                      setMemberMenuOpen(false);
                       onDeleteMember(m.id);
                     }}
                   >

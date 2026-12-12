@@ -12,6 +12,7 @@ import {
   PiiAuditModal,
   CreateOrgModal,
   AddMemberModal,
+  ConfirmDeleteModal,
 } from './components/Modals';
 
 function downloadTextFile(filename, content, mime = 'text/plain;charset=utf-8') {
@@ -75,6 +76,7 @@ export default function App() {
   const [piiModalOpen, setPiiModalOpen] = useState(false);
   const [createOrgOpen, setCreateOrgOpen] = useState(false);
   const [addMemberOpen, setAddMemberOpen] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState(null);
   const [toast, setToast] = useState(null);
 
   useEffect(() => {
@@ -408,25 +410,107 @@ export default function App() {
     }
   };
 
-  const handleDeleteDocument = async (docId) => {
+  const requestDeleteDocument = (docId) => {
+    const doc = files.find((f) => f.id === docId);
+    const linkedCount = doc ? invoices.filter((i) => i.file === doc.name).length : 0;
+    setPendingDelete({
+      type: 'document',
+      id: docId,
+      linkedCount,
+      title: `Бришење на документ`,
+      subtitle: `Дали сте сигурни дека сакате трајно да ја избришете датотеката „${doc?.name || docId}“? Изберете дополнителни опции подолу:`,
+    });
+  };
+
+  const requestDeleteInvoice = (invoiceId) => {
+    const inv = invoices.find((i) => i.id === invoiceId);
+    setPendingDelete({
+      type: 'invoice',
+      id: invoiceId,
+      title: `Бришење на фактура ${invoiceId}`,
+      subtitle: `Дали сте сигурни дека сакате да ја отстраните фактурата за „${inv?.vendor || invoiceId}“ од Бизнис Табла?`,
+    });
+  };
+
+  const requestDeleteOrg = (orgId) => {
+    const org = orgs.find((o) => o.id === orgId);
+    setPendingDelete({
+      type: 'org',
+      id: orgId,
+      orgSummary: org,
+      title: `Бришење на организација`,
+      subtitle: `Оваа акција е неповратна и ќе ги избрише сите податоци на организацијата.`,
+    });
+  };
+
+  const requestDeleteMember = (memberId) => {
+    const m = members.find((x) => x.id === memberId);
+    setPendingDelete({
+      type: 'member',
+      id: memberId,
+      title: `Бришење на член`,
+      subtitle: `Дали сте сигурни дека сакате да го отстраните членот „${m?.name || memberId}“ од „${activeOrg.name}“?`,
+    });
+  };
+
+  const requestDeleteThread = (threadId) => {
+    const t = auditThreads.find((x) => x.id === threadId);
+    setPendingDelete({
+      type: 'thread',
+      id: threadId,
+      title: `Бришење на ставка`,
+      subtitle: `Дали сте сигурни дека сакате да го избришете разговорот „${t?.title || 'Ставка'}“?`,
+    });
+  };
+
+  const requestDeleteRecording = (recId) => {
+    const r = recordings.find((x) => x.id === recId);
+    setPendingDelete({
+      type: 'recording',
+      id: recId,
+      title: `Бришење на транскрипт`,
+      subtitle: `Дали сте сигурни дека сакате трајно да го избришете транскриптот „${r?.title || recId}“ и зачуваната TXT датотека?`,
+    });
+  };
+
+  const handleConfirmDelete = async (opts) => {
+    if (!pendingDelete) return;
+    const { type, id } = pendingDelete;
+    if (type === 'document') {
+      await handleDeleteDocument(id, opts.deleteInvoices, opts.clearOrgDescription);
+    } else if (type === 'invoice') {
+      await handleDeleteInvoice(id, opts.deleteDocument, opts.clearOrgDescription);
+    } else if (type === 'org') {
+      await handleDeleteOrg(id);
+    } else if (type === 'member') {
+      await handleDeleteMember(id);
+    } else if (type === 'thread') {
+      await handleDeleteThread(id);
+    } else if (type === 'recording') {
+      await handleDeleteRecording(id);
+    }
+  };
+
+  const handleDeleteDocument = async (docId, deleteInvoices = false, clearOrgDescription = false) => {
     try {
       const res = await fetch(
-        `/api/documents/${encodeURIComponent(docId)}?org_id=${encodeURIComponent(activeOrg.id)}&actor=${encodeURIComponent(activeMember.name)}`,
+        `/api/documents/${encodeURIComponent(docId)}?org_id=${encodeURIComponent(activeOrg.id)}&actor=${encodeURIComponent(activeMember.name)}&delete_invoices=${deleteInvoices}&clear_org_description=${clearOrgDescription}`,
         { method: 'DELETE' }
       );
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       applyServerState(data.state);
-      showToast('Документот е избришан');
+      const extra = data.deletedInvoicesCount > 0 ? ` (+ ${data.deletedInvoicesCount} фактури)` : '';
+      showToast(`Документот е избришан${extra}`);
     } catch (err) {
       showToast(`Грешка при бришење: ${err.message}`);
     }
   };
 
-  const handleDeleteInvoice = async (invoiceId) => {
+  const handleDeleteInvoice = async (invoiceId, deleteDocument = false, clearOrgDescription = false) => {
     try {
       const res = await fetch(
-        `/api/invoices/${encodeURIComponent(invoiceId)}?org_id=${encodeURIComponent(activeOrg.id)}&actor=${encodeURIComponent(activeMember.name)}`,
+        `/api/invoices/${encodeURIComponent(invoiceId)}?org_id=${encodeURIComponent(activeOrg.id)}&actor=${encodeURIComponent(activeMember.name)}&delete_document=${deleteDocument}&clear_org_description=${clearOrgDescription}`,
         { method: 'DELETE' }
       );
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -550,7 +634,7 @@ export default function App() {
           setStatusFilter('ALL');
         }}
         onOpenCreateOrg={() => setCreateOrgOpen(true)}
-        onDeleteOrg={handleDeleteOrg}
+        onDeleteOrg={requestDeleteOrg}
         activeExt={activeExt}
         onSelectExt={setActiveExt}
         auditThreads={auditThreads}
@@ -560,7 +644,7 @@ export default function App() {
           setActiveExt('audit');
         }}
         onCreateThread={handleCreateThread}
-        onDeleteThread={handleDeleteThread}
+        onDeleteThread={requestDeleteThread}
         files={files}
         onInspectFile={setInspectFile}
         onUploadFile={handleUploadFile}
@@ -569,7 +653,7 @@ export default function App() {
         activeMember={activeMember}
         onSelectMember={setActiveMemberId}
         onOpenAddMember={() => setAddMemberOpen(true)}
-        onDeleteMember={handleDeleteMember}
+        onDeleteMember={requestDeleteMember}
         theme={theme}
         onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
         backendLive={backendLive}
@@ -623,7 +707,7 @@ export default function App() {
           uploadingAudio={uploadingAudio}
           onExportTxt={handleExportRecTxt}
           onSendToAudit={handleSendRecToAudit}
-          onDeleteRecording={handleDeleteRecording}
+          onDeleteRecording={requestDeleteRecording}
           onActionNavigate={(act) => setActiveExt(act.targetExt || 'audit')}
           onOpenPiiAudit={() => setPiiModalOpen(true)}
         />
@@ -633,16 +717,24 @@ export default function App() {
         invoice={ocrModalInvoice}
         onClose={() => setOcrModalInvoice(null)}
         onApproveRevision={handleApproveRevision}
-        onDeleteInvoice={handleDeleteInvoice}
+        onDeleteInvoice={requestDeleteInvoice}
       />
       <FileInspectModal
         file={inspectFile}
         onClose={() => setInspectFile(null)}
-        onDeleteDocument={handleDeleteDocument}
+        onDeleteDocument={requestDeleteDocument}
       />
       {piiModalOpen && <PiiAuditModal logs={auditLogs} onClose={() => setPiiModalOpen(false)} />}
       {createOrgOpen && <CreateOrgModal onCreate={handleCreateOrg} onClose={() => setCreateOrgOpen(false)} />}
       {addMemberOpen && <AddMemberModal onAdd={handleAddMember} onClose={() => setAddMemberOpen(false)} />}
+      {pendingDelete && (
+        <ConfirmDeleteModal
+          pendingDelete={pendingDelete}
+          activeOrg={activeOrg}
+          onConfirm={handleConfirmDelete}
+          onClose={() => setPendingDelete(null)}
+        />
+      )}
 
       {toast && (
         <div className="toast">

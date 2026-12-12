@@ -437,35 +437,73 @@ def toggle_recording_action(rec_id: str, action_id: str, org_id: str) -> bool:
     return found
 
 
-def delete_document(doc_id: str, org_id: str) -> str | None:
+def delete_document(
+    doc_id: str,
+    org_id: str,
+    delete_invoices: bool = False,
+    clear_org_description: bool = False,
+) -> tuple[str | None, int]:
     conn = get_conn()
     row = conn.execute(
         "SELECT name, file_path FROM documents WHERE id = ? AND org_id = ?", (doc_id, org_id)
     ).fetchone()
     if not row:
         conn.close()
-        return None
+        return None, 0
+    doc_name = str(row["name"])
     if row["file_path"]:
         Path(row["file_path"]).unlink(missing_ok=True)
     conn.execute("DELETE FROM chunks WHERE doc_id = ? AND org_id = ?", (doc_id, org_id))
     conn.execute("DELETE FROM documents WHERE id = ? AND org_id = ?", (doc_id, org_id))
+
+    deleted_inv_count = 0
+    if delete_invoices:
+        cur = conn.execute("DELETE FROM invoices WHERE org_id = ? AND file = ?", (org_id, doc_name))
+        deleted_inv_count = cur.rowcount
+
+    if clear_org_description:
+        conn.execute("UPDATE organizations SET subtitle = '', site_domain = '' WHERE id = ?", (org_id,))
+
     conn.commit()
     conn.close()
-    return str(row["name"])
+    return doc_name, deleted_inv_count
 
 
-def delete_invoice(invoice_id: str, org_id: str) -> str | None:
+def delete_invoice(
+    invoice_id: str,
+    org_id: str,
+    delete_document: bool = False,
+    clear_org_description: bool = False,
+) -> tuple[str | None, int]:
     conn = get_conn()
     row = conn.execute(
-        "SELECT vendor FROM invoices WHERE id = ? AND org_id = ?", (invoice_id, org_id)
+        "SELECT vendor, file FROM invoices WHERE id = ? AND org_id = ?", (invoice_id, org_id)
     ).fetchone()
     if not row:
         conn.close()
-        return None
+        return None, 0
+    vendor = str(row["vendor"])
+    file_name = str(row["file"] or "")
     conn.execute("DELETE FROM invoices WHERE id = ? AND org_id = ?", (invoice_id, org_id))
+
+    deleted_doc_count = 0
+    if delete_document and file_name:
+        doc_rows = conn.execute(
+            "SELECT id, file_path FROM documents WHERE org_id = ? AND name = ?", (org_id, file_name)
+        ).fetchall()
+        for dr in doc_rows:
+            if dr["file_path"]:
+                Path(dr["file_path"]).unlink(missing_ok=True)
+            conn.execute("DELETE FROM chunks WHERE doc_id = ? AND org_id = ?", (dr["id"], org_id))
+            conn.execute("DELETE FROM documents WHERE id = ? AND org_id = ?", (dr["id"], org_id))
+            deleted_doc_count += 1
+
+    if clear_org_description:
+        conn.execute("UPDATE organizations SET subtitle = '', site_domain = '' WHERE id = ?", (org_id,))
+
     conn.commit()
     conn.close()
-    return str(row["vendor"])
+    return vendor, deleted_doc_count
 
 
 def ensure_default_thread(org_id: str) -> str:

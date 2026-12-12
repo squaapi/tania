@@ -8,6 +8,7 @@ import {
   Lock,
   Download,
   Trash2,
+  AlertTriangle,
 } from 'lucide-react';
 import { formatMkd } from '../data/config';
 
@@ -447,6 +448,218 @@ export function AddMemberModal({ onAdd, onClose }) {
           </button>
         </div>
       </form>
+    </div>
+  );
+}
+
+export function ConfirmDeleteModal({ pendingDelete, activeOrg, onConfirm, onClose }) {
+  const [deleteLinkedInvoices, setDeleteLinkedInvoices] = useState(true);
+  const [deleteLinkedDocument, setDeleteLinkedDocument] = useState(false);
+  const [clearOrgDescription, setClearOrgDescription] = useState(false);
+
+  if (!pendingDelete) return null;
+
+  const { type, title, subtitle, linkedCount = 0, orgSummary = null } = pendingDelete;
+
+  const handleConfirm = () => {
+    onConfirm({
+      deleteInvoices: type === 'document' ? deleteLinkedInvoices : false,
+      deleteDocument: type === 'invoice' ? deleteLinkedDocument : false,
+      clearOrgDescription: type === 'document' || type === 'invoice' ? clearOrgDescription : false,
+    });
+    onClose();
+  };
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-card" style={{ maxWidth: '460px' }} onClick={(e) => e.stopPropagation()}>
+        <div className="modal-header">
+          <div style={{ display: 'flex', alignItems: 'center', gap: '9px' }}>
+            <AlertTriangle size={17} style={{ color: 'var(--error)', flexShrink: 0 }} />
+            <div className="display" style={{ fontSize: '15px', fontWeight: 600 }}>
+              {title}
+            </div>
+          </div>
+          <button type="button" className="icon-btn" onClick={onClose}>
+            <X size={16} />
+          </button>
+        </div>
+
+        <div className="modal-body" style={{ gap: '12px' }}>
+          <p style={{ margin: 0, fontSize: '13px', color: 'var(--on-surface-variant)', lineHeight: '20px' }}>
+            {subtitle}
+          </p>
+
+          {orgSummary && (
+            <div
+              style={{
+                padding: '12px 14px',
+                borderRadius: 'var(--radius-md)',
+                background: 'var(--surface-low)',
+                border: '1px solid var(--outline-variant)',
+                fontSize: '12px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '4px',
+              }}
+            >
+              <div>
+                <strong>Организација:</strong> {orgSummary.name}
+              </div>
+              {orgSummary.subtitle && (
+                <div>
+                  <strong>Опис:</strong> {orgSummary.subtitle}
+                </div>
+              )}
+              {orgSummary.siteDomain && (
+                <div>
+                  <strong>Домен:</strong> <span className="mono">{orgSummary.siteDomain}</span>
+                </div>
+              )}
+              <div style={{ color: 'var(--outline)', marginTop: '2px' }}>
+                Ќе бидат трајно избришани сите фактури од Бизнис Табла, прикачени документи, разговори, членови и транскрипти на оваа организација.
+              </div>
+            </div>
+          )}
+
+          {type === 'document' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', paddingTop: '2px' }}>
+              <label
+                style={{
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  gap: '9px',
+                  padding: '10px 12px',
+                  borderRadius: 'var(--radius-md)',
+                  border: '1px solid var(--outline-variant)',
+                  background: 'var(--surface-low)',
+                  cursor: 'pointer',
+                  fontSize: '12.5px',
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={deleteLinkedInvoices}
+                  onChange={(e) => setDeleteLinkedInvoices(e.target.checked)}
+                  style={{ marginTop: '3px' }}
+                />
+                <span>
+                  <strong>Избриши ја и самата фактура од Бизнис Табла</strong>
+                  <div style={{ fontSize: '11px', color: 'var(--outline)' }}>
+                    {linkedCount > 0
+                      ? `Пронајдени се ${linkedCount} поврзани фактури во табелата за оваа датотека.`
+                      : 'Ќе ги отстрани сите фактури поврзани со името на оваа датотека.'}
+                  </div>
+                </span>
+              </label>
+
+              <label
+                style={{
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  gap: '9px',
+                  padding: '10px 12px',
+                  borderRadius: 'var(--radius-md)',
+                  border: '1px solid var(--outline-variant)',
+                  background: 'var(--surface-low)',
+                  cursor: 'pointer',
+                  fontSize: '12.5px',
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={clearOrgDescription}
+                  onChange={(e) => setClearOrgDescription(e.target.checked)}
+                  style={{ marginTop: '3px' }}
+                />
+                <span>
+                  <strong>Избриши го и целосниот опис на организацијата</strong>
+                  <div style={{ fontSize: '11px', color: 'var(--outline)' }}>
+                    Го чисти описот и доменот на „{activeOrg?.name || 'организацијата'}“ во SQLite.
+                  </div>
+                </span>
+              </label>
+            </div>
+          )}
+
+          {type === 'invoice' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', paddingTop: '2px' }}>
+              <label
+                style={{
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  gap: '9px',
+                  padding: '10px 12px',
+                  borderRadius: 'var(--radius-md)',
+                  border: '1px solid var(--outline-variant)',
+                  background: 'var(--surface-low)',
+                  cursor: 'pointer',
+                  fontSize: '12.5px',
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={deleteLinkedDocument}
+                  onChange={(e) => setDeleteLinkedDocument(e.target.checked)}
+                  style={{ marginTop: '3px' }}
+                />
+                <span>
+                  <strong>Избриши ја и изворната датотека од Споделени датотеки</strong>
+                  <div style={{ fontSize: '11px', color: 'var(--outline)' }}>
+                    Ја отстранува поврзаната датотека и нејзините RAG сегменти.
+                  </div>
+                </span>
+              </label>
+
+              <label
+                style={{
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  gap: '9px',
+                  padding: '10px 12px',
+                  borderRadius: 'var(--radius-md)',
+                  border: '1px solid var(--outline-variant)',
+                  background: 'var(--surface-low)',
+                  cursor: 'pointer',
+                  fontSize: '12.5px',
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={clearOrgDescription}
+                  onChange={(e) => setClearOrgDescription(e.target.checked)}
+                  style={{ marginTop: '3px' }}
+                />
+                <span>
+                  <strong>Избриши го и целосниот опис на организацијата</strong>
+                  <div style={{ fontSize: '11px', color: 'var(--outline)' }}>
+                    Го чисти описот и доменот на „{activeOrg?.name || 'организацијата'}“ во SQLite.
+                  </div>
+                </span>
+              </label>
+            </div>
+          )}
+        </div>
+
+        <div className="modal-footer">
+          <button type="button" className="btn" onClick={onClose}>
+            Откажи
+          </button>
+          <button
+            type="button"
+            className="btn"
+            style={{
+              background: 'var(--error)',
+              color: 'var(--on-error)',
+              borderColor: 'var(--error)',
+            }}
+            onClick={handleConfirm}
+          >
+            <Trash2 size={13} />
+            <span>Потврди бришење</span>
+          </button>
+        </div>
+      </div>
     </div>
   );
 }
