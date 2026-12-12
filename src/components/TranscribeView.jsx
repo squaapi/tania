@@ -10,8 +10,9 @@ import {
   FileText,
   Mic,
   Trash2,
+  ArrowUpRight,
 } from 'lucide-react';
-import { formatTime } from '../data/config';
+import { formatTime, pluralMk } from '../data/config';
 
 const WAVE_HEIGHTS = [
   10, 14, 24, 16, 28, 20, 32, 22, 18, 26, 30, 16, 22, 14, 20, 26, 18, 12, 24, 16,
@@ -77,7 +78,7 @@ export default function TranscribeView({
   };
 
   const progressRatio = activeRec ? Math.min(1, currentSec / Math.max(1, activeRec.durationSec)) : 0;
-  const playheadIdx = Math.floor(progressRatio * (WAVE_HEIGHTS.length - 1));
+  const playheadIdx = currentSec > 0 ? Math.floor(progressRatio * (WAVE_HEIGHTS.length - 1)) : -1;
 
   const cycleSpeed = () => {
     const speeds = [1.0, 1.25, 1.5, 2.0];
@@ -103,7 +104,7 @@ export default function TranscribeView({
                   Транскрипција
                 </div>
                 <div className="mono" style={{ fontSize: '10.5px', color: 'var(--outline)', marginTop: '2px' }}>
-                  {recordings.length} зачувани · Whisper MK
+                  {pluralMk(recordings.length, 'зачувана', 'зачувани')} · Whisper MK
                 </div>
               </div>
               <button
@@ -116,7 +117,7 @@ export default function TranscribeView({
               </button>
             </div>
             <div style={{ fontSize: '11px', color: 'var(--outline)', lineHeight: '16px' }}>
-              Whisper ASR + <span className="mono">gliner-ner</span> PII заштита + AI препознавање на улоги и трајно зачувување.
+              Whisper ASR, автоматска PII заштита, AI препознавање на улоги и трајно зачувување.
             </div>
           </div>
 
@@ -192,23 +193,21 @@ export default function TranscribeView({
           <section className="detail-pane">
             <header className="topbar transcribe-detail-topbar" style={{ padding: '0 22px' }}>
               <div className="topbar-left">
-                <span className="mono" style={{ fontSize: '12px', color: 'var(--outline)' }}>
+                <span className="pill-mono" style={{ flexShrink: 0 }}>
                   {activeRec.id}
                 </span>
-                <span style={{ color: 'var(--outline-variant)' }}>·</span>
-                <span className="topbar-title" style={{ fontSize: '15px' }}>
+                <span className="topbar-title" style={{ fontSize: '15px' }} title={activeRec.title}>
                   {activeRec.title}
                 </span>
-                <button className="shield-pill" onClick={onOpenPiiAudit}>
-                  <ShieldCheck size={13} />
-                  <span>PII Заштита · {activeRec.maskedCount} маскирани</span>
+                <button className="shield-pill" style={{ whiteSpace: 'nowrap', flexShrink: 0 }} onClick={onOpenPiiAudit}>
+                  <ShieldCheck size={13} style={{ flexShrink: 0 }} />
+                  <span>PII · {activeRec.maskedCount} маскирани</span>
                 </button>
               </div>
               <div className="topbar-right">
                 {onDeleteRecording && (
                   <button
-                    className="icon-btn"
-                    style={{ color: 'var(--error)' }}
+                    className="btn-danger-icon"
                     onClick={() => onDeleteRecording(activeRec.id)}
                     title="Избриши зачуван транскрипт"
                   >
@@ -217,7 +216,7 @@ export default function TranscribeView({
                 )}
                 <button className="btn" onClick={() => onExportTxt(activeRec)}>
                   <Download size={13} />
-                  <span>Преземи зачуван TXT</span>
+                  <span>Преземи TXT</span>
                 </button>
                 <button className="btn btn-primary" onClick={() => onSendToAudit(activeRec)}>
                   <Send size={12} />
@@ -229,9 +228,9 @@ export default function TranscribeView({
             <div className="view-scroll transcribe-scroll" style={{ padding: '20px 26px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
               {activeRec.savedFile && (
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '11.5px', color: 'var(--outline)' }}>
-                  <FileText size={13} />
-                  <span>
-                    Трајно зачувано: <span className="mono">.stack-data/transcripts/{activeRec.savedFile}</span>
+                  <FileText size={13} style={{ flexShrink: 0 }} />
+                  <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    Зачуван транскрипт: <span className="mono">{activeRec.savedFile}</span>
                   </span>
                 </div>
               )}
@@ -279,8 +278,19 @@ export default function TranscribeView({
                   {activeRec.actions.map((act) => (
                     <button key={act.id} className="action-chip-card" onClick={() => onActionNavigate(act)}>
                       <span>{act.label}</span>
-                      <span className="mono" style={{ fontSize: '11px', color: 'var(--outline)', flexShrink: 0 }}>
+                      <span
+                        className="mono"
+                        style={{
+                          fontSize: '11px',
+                          color: 'var(--outline)',
+                          flexShrink: 0,
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '3px',
+                        }}
+                      >
                         {act.targetLabel}
+                        <ArrowUpRight size={12} />
                       </span>
                     </button>
                   ))}
@@ -307,7 +317,7 @@ export default function TranscribeView({
                         <div
                           style={{
                             display: 'flex',
-                            alignItems: 'center',
+                            alignItems: 'flex-start',
                             justifyContent: 'space-between',
                             gap: '10px',
                             marginBottom: '6px',
@@ -336,8 +346,13 @@ export default function TranscribeView({
                                 Клучна одлука
                               </span>
                             )}
+                            {isActiveTurn && currentSec > 0 && (
+                              <span className="pill pill-emerald" style={{ fontSize: '10px', padding: '1px 6px' }}>
+                                Активен дел
+                              </span>
+                            )}
                           </div>
-                          <span className="mono" style={{ fontSize: '11px', color: 'var(--outline)' }}>
+                          <span className="mono" style={{ fontSize: '11px', color: 'var(--outline)', flexShrink: 0, marginTop: '2px' }}>
                             {turn.time}
                           </span>
                         </div>

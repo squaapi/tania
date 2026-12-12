@@ -4,6 +4,7 @@ import os
 import re
 import sqlite3
 import time
+import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -278,7 +279,7 @@ def list_organizations() -> list[dict[str, Any]]:
 
 def create_organization(name: str, site_domain: str = "") -> dict[str, Any]:
     slug = re.sub(r"[^a-z0-9а-шѓѕјљњќџч]+", "-", name.lower()).strip("-")
-    org_id = f"org-{int(time.time() * 1000)}" if not slug else f"{slug[:24]}-{int(time.time()) % 10000}"
+    org_id = f"org-{uuid.uuid4().hex[:8]}" if not slug else f"{slug[:24]}-{uuid.uuid4().hex[:5]}"
     now = time.time()
     conn = get_conn()
     conn.execute(
@@ -303,7 +304,7 @@ def create_organization(name: str, site_domain: str = "") -> dict[str, Any]:
         VALUES (?, ?, ?, ?, ?, ?, ?)
         """,
         (
-            f"mem-{int(time.time() * 1000)}",
+            f"mem-{uuid.uuid4().hex[:10]}",
             org_id,
             "АД",
             "Администратор",
@@ -331,7 +332,7 @@ def update_org_extensions(org_id: str, enabled_extensions: list[str]) -> list[di
 def add_member(org_id: str, name: str, role: str) -> dict[str, Any]:
     parts = [p for p in name.strip().split() if p]
     initials = "".join(p[0].upper() for p in parts[:2]) or "ЧЛ"
-    mem_id = f"mem-{int(time.time() * 1000)}"
+    mem_id = f"mem-{uuid.uuid4().hex[:10]}"
     conn = get_conn()
     conn.execute(
         """
@@ -521,7 +522,7 @@ def ensure_default_thread(org_id: str) -> str:
         conn.commit()
         conn.close()
         return tid
-    tid = f"thr-{int(time.time() * 1000)}"
+    tid = f"thr-{uuid.uuid4().hex[:10]}"
     now = time.time()
     conn.execute(
         "INSERT INTO audit_threads (id, org_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
@@ -537,7 +538,7 @@ def ensure_default_thread(org_id: str) -> str:
 
 
 def create_audit_thread(org_id: str, title: str = "Нова ставка") -> dict[str, Any]:
-    tid = f"thr-{int(time.time() * 1000)}"
+    tid = f"thr-{uuid.uuid4().hex[:10]}"
     now = time.time()
     clean_title = (title or "Нова ставка").strip()[:48] or "Нова ставка"
     conn = get_conn()
@@ -661,7 +662,7 @@ def add_audit_log(
 ) -> dict[str, Any]:
     now = datetime.now()
     entry = {
-        "id": f"aud-{int(time.time() * 1000)}",
+        "id": f"aud-{uuid.uuid4().hex[:10]}",
         "org_id": org_id,
         "time": now.strftime("%H:%M"),
         "actor": actor,
@@ -845,8 +846,13 @@ def serialize_workspace_state(org_id: str) -> dict[str, Any]:
     open_flags = 0
     verified_count = 0
     categories = {"CLOUD": 0.0, "LOGIS": 0.0, "LEGAL": 0.0, "UTIL": 0.0, "OTHER": 0.0}
+    category_counts = {"CLOUD": 0, "LOGIS": 0, "LEGAL": 0, "UTIL": 0, "OTHER": 0}
     dept_stats: dict[str, dict[str, Any]] = {}
     date_totals: dict[str, float] = {}
+    date_counts: dict[str, int] = {}
+    date_by_dept: dict[str, dict[str, float]] = {}
+    cat_date_totals: dict[str, dict[str, float]] = {k: {} for k in categories}
+    cat_date_counts: dict[str, dict[str, int]] = {k: {} for k in categories}
 
     for inv in inv_rows:
         is_verified = inv["status"] in ("Потврдено", "Verified")
@@ -867,6 +873,7 @@ def serialize_workspace_state(org_id: str) -> dict[str, Any]:
 
         dept_key = inv["dept"] if inv["dept"] in categories else "OTHER"
         categories[dept_key] += eff_amount
+        category_counts[dept_key] += 1
         if dept_key not in dept_stats:
             dept_stats[dept_key] = {
                 "dept": dept_key,
@@ -886,6 +893,12 @@ def serialize_workspace_state(org_id: str) -> dict[str, Any]:
 
         d_label = inv["date"] or "Непознато"
         date_totals[d_label] = date_totals.get(d_label, 0.0) + eff_amount
+        date_counts[d_label] = date_counts.get(d_label, 0) + 1
+        if d_label not in date_by_dept:
+            date_by_dept[d_label] = {k: 0.0 for k in categories}
+        date_by_dept[d_label][dept_key] += eff_amount
+        cat_date_totals[dept_key][d_label] = cat_date_totals[dept_key].get(d_label, 0.0) + eff_amount
+        cat_date_counts[dept_key][d_label] = cat_date_counts[dept_key].get(d_label, 0) + 1
 
         invoices.append(
             {
@@ -910,7 +923,22 @@ def serialize_workspace_state(org_id: str) -> dict[str, Any]:
         )
 
     sorted_dates = sorted(date_totals.items(), key=lambda kv: _parse_date_sort_key(kv[0]))
-    timeline = [{"label": k, "spend": round(v)} for k, v in sorted_dates[-10:]]
+    timeline = [
+        {
+            "label": k,
+            "spend": round(v),
+            "count": date_counts.get(k, 0),
+            "byDept": {dk: round(dv) for dk, dv in date_by_dept.get(k, {}).items()},
+        }
+        for k, v in sorted_dates[-30:]
+    ]
+    category_timelines = {}
+    for dk in categories:
+        cat_sorted = sorted(cat_date_totals[dk].items(), key=lambda kv: _parse_date_sort_key(kv[0]))
+        category_timelines[dk] = [
+            {"label": d_k, "spend": round(d_v), "count": cat_date_counts[dk].get(d_k, 0)}
+            for d_k, d_v in cat_sorted[-16:]
+        ]
 
     chat_by_thread: dict[str, list[dict[str, Any]]] = {str(t["id"]): [] for t in thread_rows}
     for m in msg_rows:
@@ -1010,6 +1038,8 @@ def serialize_workspace_state(org_id: str) -> dict[str, Any]:
             "totalInvoicesCount": len(invoices),
             "totalDocumentsCount": len(documents),
             "categories": {k: round(v) for k, v in categories.items()},
+            "categoryCounts": category_counts,
+            "categoryTimelines": category_timelines,
             "departmentStats": list(dept_stats.values()),
             "timeline": timeline,
         },

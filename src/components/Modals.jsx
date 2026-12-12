@@ -10,7 +10,7 @@ import {
   Trash2,
   AlertTriangle,
 } from 'lucide-react';
-import { formatMkd } from '../data/config';
+import { formatMkd, DEPT_LABELS, pluralMk } from '../data/config';
 
 export function NotAddedExtensionView({ extension, org, onEnable }) {
   const isPhase2 = extension.id === 'customer-care';
@@ -19,7 +19,9 @@ export function NotAddedExtensionView({ extension, org, onEnable }) {
       <header className="topbar desktop-only-topbar">
         <div className="topbar-left">
           <span className="topbar-title">{extension.label}</span>
-          <span className="pill pill-amber">{isPhase2 ? 'Фаза 2' : 'Не е додадена'}</span>
+          <span className={`pill ${isPhase2 ? 'pill-neutral' : 'pill-amber'}`}>
+            {isPhase2 ? 'Фаза 2' : 'Не е додадена'}
+          </span>
         </div>
         <div className="topbar-right">
           <span className="pill-mono">{org.name}</span>
@@ -38,20 +40,21 @@ export function NotAddedExtensionView({ extension, org, onEnable }) {
           <div
             style={{
               width: '100%',
-              padding: '10px 12px',
+              padding: '10px 14px',
               borderRadius: 'var(--radius-md)',
               background: 'var(--surface-low)',
               border: '1px solid var(--outline-variant)',
-              fontSize: '11.5px',
+              fontSize: '12px',
               color: 'var(--on-surface-variant)',
               display: 'flex',
               alignItems: 'center',
-              justifyContent: 'center',
-              gap: '6px',
+              justifyContent: 'flex-start',
+              textAlign: 'left',
+              gap: '8px',
             }}
           >
-            <ShieldCheck size={14} style={{ color: 'var(--emerald)' }} />
-            Локално хостирање на VEZILKA и автоматска gliner-ner PII заштита
+            <ShieldCheck size={16} style={{ color: 'var(--emerald)', flexShrink: 0 }} />
+            <span>Локално хостирање на VEZILKA и автоматска gliner-ner PII заштита</span>
           </div>
           {isPhase2 ? (
             <div style={{ fontSize: '12px', color: 'var(--outline)' }}>
@@ -80,15 +83,21 @@ export function OcrScanModal({ invoice, onClose, onApproveRevision, onDeleteInvo
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-sheet-handle" />
         <div className="modal-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <FileText size={16} />
-            <div>
-              <div className="display" style={{ fontSize: '14.5px', fontWeight: 600 }}>
-                Детали за фактура · {invoice.file}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
+            <FileText size={16} style={{ flexShrink: 0 }} />
+            <div style={{ minWidth: 0 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                <span className="display" style={{ fontSize: '14.5px', fontWeight: 600 }}>
+                  Фактура {invoice.id}
+                </span>
+                <span className={`pill ${isFlag ? 'pill-amber' : 'pill-emerald'}`} style={{ fontSize: '10.5px' }}>
+                  {invoice.status}
+                </span>
               </div>
-              <div className="mono" style={{ fontSize: '11px', color: 'var(--outline)' }}>
-                {invoice.id} · Доверба {invoice.ocrConf}
+              <div className="mono" style={{ fontSize: '11px', color: 'var(--outline)', marginTop: '2px' }}>
+                {invoice.file} · {invoice.date} · Доверба {invoice.ocrConf}
               </div>
             </div>
           </div>
@@ -99,19 +108,24 @@ export function OcrScanModal({ invoice, onClose, onApproveRevision, onDeleteInvo
 
         <div className="modal-body">
           <div className="ocr-meta-grid">
-            <div>
-              <div className="meta-label">Добавувач</div>
-              <div className="meta-val">{invoice.vendor}</div>
+            <div style={{ gridColumn: '1 / -1' }}>
+              <div className="meta-label">Добавувач и категорија</div>
+              <div className="meta-val">
+                {invoice.vendor}{' '}
+                <span className="pill pill-neutral" style={{ marginLeft: '6px', fontSize: '10px' }}>
+                  {invoice.deptFull || DEPT_LABELS[invoice.dept] || invoice.dept}
+                </span>
+              </div>
             </div>
             <div>
               <div className="meta-label">Извлечен ДДВ</div>
-              <div className="meta-val mono" style={{ color: isFlag ? 'var(--amber)' : 'var(--emerald)' }}>
+              <div className="meta-val tabular" style={{ color: isFlag ? 'var(--amber)' : 'var(--emerald)' }}>
                 {invoice.vatRate}% ({formatMkd(invoice.vat)} МКД)
               </div>
             </div>
             <div>
               <div className="meta-label">Референтна стапка</div>
-              <div className="meta-val mono" style={{ color: 'var(--emerald)' }}>
+              <div className="meta-val tabular" style={{ color: 'var(--emerald)' }}>
                 {invoice.expectedVatRate}% ({formatMkd(invoice.expectedVat)} МКД)
               </div>
             </div>
@@ -130,20 +144,24 @@ export function OcrScanModal({ invoice, onClose, onApproveRevision, onDeleteInvo
               gap: '8px',
             }}
           >
-            <div>
-              <strong>Основица:</strong> <span className="mono">{formatMkd(invoice.net)} МКД</span> ·{' '}
-              <strong>Вкупно:</strong>{' '}
-              <span className="mono">{formatMkd(isFlag ? invoice.amount : invoice.revisedAmount)} МКД</span>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px 18px' }}>
+              <span>
+                <strong>Основица:</strong>{' '}
+                <span className="tabular">{formatMkd(invoice.net)} МКД</span>
+              </span>
+              <span>
+                <strong>Вкупно:</strong>{' '}
+                <span className="tabular" style={{ fontWeight: 600 }}>
+                  {formatMkd(isFlag ? invoice.amount : invoice.revisedAmount)} МКД
+                </span>
+              </span>
             </div>
             <div style={{ color: 'var(--on-surface-variant)' }}>{invoice.reviewNote}</div>
           </div>
         </div>
 
         <div className="modal-footer">
-          <span style={{ fontSize: '11.5px', color: 'var(--outline)' }}>
-            AI ознака за преглед — потврдете со овластен сметководител
-          </span>
-          <div style={{ display: 'flex', gap: '8px' }}>
+          <div>
             {onDeleteInvoice && (
               <button
                 className="btn btn-sm"
@@ -153,9 +171,11 @@ export function OcrScanModal({ invoice, onClose, onApproveRevision, onDeleteInvo
                   onClose();
                 }}
               >
-                <Trash2 size={12} /> Избриши
+                <Trash2 size={12} /> Избриши фактура
               </button>
             )}
+          </div>
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
             <button className="btn" onClick={onClose}>
               Затвори
             </button>
@@ -167,7 +187,7 @@ export function OcrScanModal({ invoice, onClose, onApproveRevision, onDeleteInvo
                   onClose();
                 }}
               >
-                <CheckCircle2 size={13} /> Потврди преглед ({formatMkd(invoice.revisedAmount)} МКД)
+                <CheckCircle2 size={13} /> Потврди ({formatMkd(invoice.revisedAmount)} МКД)
               </button>
             )}
           </div>
@@ -182,6 +202,7 @@ export function FileInspectModal({ file, onClose, onDeleteDocument }) {
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-sheet-handle" />
         <div className="modal-header">
           <div>
             <div className="display" style={{ fontSize: '14.5px', fontWeight: 600 }}>
@@ -210,16 +231,17 @@ export function FileInspectModal({ file, onClose, onDeleteDocument }) {
               ))}
             </div>
           )}
-          <div className="code-block">
+          <div className="code-block file-preview-code">
             {file.rawLines.map((row) => (
               <div
                 key={row.line}
                 style={{
-                  padding: '3px 6px',
+                  padding: '2px 6px',
                   borderRadius: '4px',
                   background: row.status === 'masked' ? 'var(--emerald-container)' : 'transparent',
                   color: row.status === 'masked' ? 'var(--on-emerald-container)' : 'inherit',
                   marginBottom: '2px',
+                  whiteSpace: 'pre',
                 }}
               >
                 {row.line} | {row.text}
@@ -228,11 +250,8 @@ export function FileInspectModal({ file, onClose, onDeleteDocument }) {
           </div>
         </div>
 
-        <div className="modal-footer">
-          <span className="mono" style={{ fontSize: '11px', color: 'var(--outline)' }}>
-            Зачувано во SQLite (.stack-data)
-          </span>
-          <div style={{ display: 'flex', gap: '8px' }}>
+        <div className="modal-footer modal-footer-file">
+          <div>
             {onDeleteDocument && (
               <button
                 className="btn btn-sm"
@@ -245,13 +264,15 @@ export function FileInspectModal({ file, onClose, onDeleteDocument }) {
                 <Trash2 size={12} /> Избриши
               </button>
             )}
+          </div>
+          <div className="modal-footer-actions">
             {file.hasDownload && (
               <a
                 className="btn btn-sm"
                 href={`/api/documents/${file.id}/anonymised`}
                 style={{ textDecoration: 'none' }}
               >
-                <Download size={12} /> Преземи анонимизиран TXT
+                <Download size={12} /> Преземи TXT
               </a>
             )}
             <button className="btn btn-primary" onClick={onClose}>
@@ -268,6 +289,7 @@ export function PiiAuditModal({ logs, onClose }) {
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-sheet-handle" />
         <div className="modal-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: '9px' }}>
             <ShieldCheck size={17} style={{ color: 'var(--emerald)' }} />
@@ -371,11 +393,11 @@ export function CreateOrgModal({ onCreate, onClose }) {
             />
           </label>
         </div>
-        <div className="modal-footer">
+        <div className="modal-footer" style={{ justifyContent: 'flex-end' }}>
           <button type="button" className="btn" onClick={onClose}>
             Откажи
           </button>
-          <button type="submit" className="btn btn-primary">
+          <button type="submit" className="btn btn-primary" disabled={!name.trim()}>
             Креирај простор
           </button>
         </div>
@@ -429,11 +451,11 @@ export function AddMemberModal({ onAdd, onClose }) {
             />
           </label>
         </div>
-        <div className="modal-footer">
+        <div className="modal-footer" style={{ justifyContent: 'flex-end' }}>
           <button type="button" className="btn" onClick={onClose}>
             Откажи
           </button>
-          <button type="submit" className="btn btn-primary">
+          <button type="submit" className="btn btn-primary" disabled={!name.trim()}>
             Додај член
           </button>
         </div>
@@ -463,6 +485,7 @@ export function ConfirmDeleteModal({ pendingDelete, activeOrg, onConfirm, onClos
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-card" style={{ maxWidth: '460px' }} onClick={(e) => e.stopPropagation()}>
+        <div className="modal-sheet-handle" />
         <div className="modal-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: '9px' }}>
             <AlertTriangle size={17} style={{ color: 'var(--error)', flexShrink: 0 }} />
@@ -521,8 +544,8 @@ export function ConfirmDeleteModal({ pendingDelete, activeOrg, onConfirm, onClos
                   gap: '9px',
                   padding: '10px 12px',
                   borderRadius: 'var(--radius-md)',
-                  border: '1px solid var(--outline-variant)',
-                  background: 'var(--surface-low)',
+                  border: clearOrgDescription ? '1px solid var(--amber-border)' : '1px solid var(--outline-variant)',
+                  background: clearOrgDescription ? 'var(--amber-container)' : 'var(--surface-low)',
                   cursor: 'pointer',
                   fontSize: '12.5px',
                 }}
@@ -534,10 +557,14 @@ export function ConfirmDeleteModal({ pendingDelete, activeOrg, onConfirm, onClos
                   style={{ marginTop: '3px' }}
                 />
                 <span>
-                  <strong>Избриши ја и самата фактура од Бизнис Табла</strong>
+                  <strong>
+                    {linkedCount > 1
+                      ? `Избриши ги и поврзаните фактури (${linkedCount}) од Бизнис Табла`
+                      : 'Избриши ја и самата фактура од Бизнис Табла'}
+                  </strong>
                   <div style={{ fontSize: '11px', color: 'var(--outline)' }}>
                     {linkedCount > 0
-                      ? `Пронајдени се ${linkedCount} поврзани фактури во табелата за оваа датотека.`
+                      ? `Пронајдени се ${pluralMk(linkedCount, 'поврзана фактура', 'поврзани фактури')} во табелата за оваа датотека.`
                       : 'Ќе ги отстрани сите фактури поврзани со името на оваа датотека.'}
                   </div>
                 </span>
@@ -550,8 +577,8 @@ export function ConfirmDeleteModal({ pendingDelete, activeOrg, onConfirm, onClos
                   gap: '9px',
                   padding: '10px 12px',
                   borderRadius: 'var(--radius-md)',
-                  border: '1px solid var(--outline-variant)',
-                  background: 'var(--surface-low)',
+                  border: clearOrgDescription ? '1px solid var(--amber-border)' : '1px solid var(--outline-variant)',
+                  background: clearOrgDescription ? 'var(--amber-container)' : 'var(--surface-low)',
                   cursor: 'pointer',
                   fontSize: '12.5px',
                 }}
@@ -581,8 +608,8 @@ export function ConfirmDeleteModal({ pendingDelete, activeOrg, onConfirm, onClos
                   gap: '9px',
                   padding: '10px 12px',
                   borderRadius: 'var(--radius-md)',
-                  border: '1px solid var(--outline-variant)',
-                  background: 'var(--surface-low)',
+                  border: clearOrgDescription ? '1px solid var(--amber-border)' : '1px solid var(--outline-variant)',
+                  background: clearOrgDescription ? 'var(--amber-container)' : 'var(--surface-low)',
                   cursor: 'pointer',
                   fontSize: '12.5px',
                 }}
@@ -608,8 +635,8 @@ export function ConfirmDeleteModal({ pendingDelete, activeOrg, onConfirm, onClos
                   gap: '9px',
                   padding: '10px 12px',
                   borderRadius: 'var(--radius-md)',
-                  border: '1px solid var(--outline-variant)',
-                  background: 'var(--surface-low)',
+                  border: clearOrgDescription ? '1px solid var(--amber-border)' : '1px solid var(--outline-variant)',
+                  background: clearOrgDescription ? 'var(--amber-container)' : 'var(--surface-low)',
                   cursor: 'pointer',
                   fontSize: '12.5px',
                 }}
@@ -631,7 +658,7 @@ export function ConfirmDeleteModal({ pendingDelete, activeOrg, onConfirm, onClos
           )}
         </div>
 
-        <div className="modal-footer">
+        <div className="modal-footer" style={{ justifyContent: 'flex-end' }}>
           <button type="button" className="btn" onClick={onClose}>
             Откажи
           </button>

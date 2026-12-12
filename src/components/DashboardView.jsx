@@ -1,7 +1,7 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { ShieldCheck, Download, ArrowUpRight, Upload } from 'lucide-react';
-import { formatMkd } from '../data/config';
-import { SpendTimelineChart } from './Charts';
+import { formatMkd, formatMkDate, pluralMk } from '../data/config';
+import { SpendTimelineChart, CategoryMiniChart, CategoryDonutChart } from './Charts';
 
 export default function DashboardView({
   activeOrg,
@@ -20,36 +20,94 @@ export default function DashboardView({
   const pendingAudit = metrics?.pendingAudit ?? 0;
   const totalInvoicesCount = metrics?.totalInvoicesCount ?? invoices.length;
   const totalDocumentsCount = metrics?.totalDocumentsCount ?? 0;
-  const deptStats = metrics?.departmentStats ?? [];
+  const deptStats = [...(metrics?.departmentStats ?? [])].sort((a, b) => (b.total || 0) - (a.total || 0));
   const timeline = metrics?.timeline ?? [];
+  const categoryTimelines = metrics?.categoryTimelines ?? {};
+  const categoryCounts = metrics?.categoryCounts ?? {};
+
+  const [trendMode, setTrendMode] = useState('line'); // 'line' | 'bars' | 'categories'
+  const [catChartView, setCatChartView] = useState('sparkline'); // 'sparkline' | 'bars' | 'donut'
+  const [selectedCat, setSelectedCat] = useState(null);
 
   const cats = metrics?.categories ?? { CLOUD: 0, LOGIS: 0, LEGAL: 0, UTIL: 0, OTHER: 0 };
   const totalCat = Math.max(1, cats.CLOUD + cats.LOGIS + cats.LEGAL + cats.UTIL + cats.OTHER);
 
   const categories = [
-    { label: 'ИТ и Облак', amount: cats.CLOUD || 0, pct: ((cats.CLOUD || 0) / totalCat) * 100, color: 'var(--primary)' },
-    { label: 'Логистика и Возен парк', amount: cats.LOGIS || 0, pct: ((cats.LOGIS || 0) / totalCat) * 100, color: 'var(--secondary)' },
-    { label: 'Правни и Советодавни', amount: cats.LEGAL || 0, pct: ((cats.LEGAL || 0) / totalCat) * 100, color: 'var(--outline)' },
-    { label: 'Енергија и Режии', amount: cats.UTIL || 0, pct: ((cats.UTIL || 0) / totalCat) * 100, color: 'var(--amber)' },
-    { label: 'Останато', amount: cats.OTHER || 0, pct: ((cats.OTHER || 0) / totalCat) * 100, color: 'var(--emerald)' },
-  ];
+    {
+      dept: 'CLOUD',
+      short: 'ИТ',
+      label: 'ИТ и Облак',
+      amount: cats.CLOUD || 0,
+      count: categoryCounts.CLOUD || 0,
+      pct: ((cats.CLOUD || 0) / totalCat) * 100,
+      color: 'var(--cat-cloud)',
+      series: categoryTimelines.CLOUD || [],
+    },
+    {
+      dept: 'LOGIS',
+      short: 'ЛОГ',
+      label: 'Логистика и Возен парк',
+      amount: cats.LOGIS || 0,
+      count: categoryCounts.LOGIS || 0,
+      pct: ((cats.LOGIS || 0) / totalCat) * 100,
+      color: 'var(--cat-logis)',
+      series: categoryTimelines.LOGIS || [],
+    },
+    {
+      dept: 'LEGAL',
+      short: 'ПРАВ',
+      label: 'Правни и Советодавни',
+      amount: cats.LEGAL || 0,
+      count: categoryCounts.LEGAL || 0,
+      pct: ((cats.LEGAL || 0) / totalCat) * 100,
+      color: 'var(--cat-legal)',
+      series: categoryTimelines.LEGAL || [],
+    },
+    {
+      dept: 'UTIL',
+      short: 'ЕНЕР',
+      label: 'Енергија и Режии',
+      amount: cats.UTIL || 0,
+      count: categoryCounts.UTIL || 0,
+      pct: ((cats.UTIL || 0) / totalCat) * 100,
+      color: 'var(--cat-util)',
+      series: categoryTimelines.UTIL || [],
+    },
+    {
+      dept: 'OTHER',
+      short: 'ОСТ',
+      label: 'Останато',
+      amount: cats.OTHER || 0,
+      count: categoryCounts.OTHER || 0,
+      pct: ((cats.OTHER || 0) / totalCat) * 100,
+      color: 'var(--cat-other)',
+      series: categoryTimelines.OTHER || [],
+    },
+  ].sort((a, b) => b.amount - a.amount);
+
+  const handleSelectCat = (dept) => {
+    setSelectedCat(dept);
+    if (dept && trendMode === 'categories') {
+      setTrendMode('line');
+    }
+  };
+
+  const selectedCatObj = categories.find((c) => c.dept === selectedCat) || null;
+  const activeTimeline = selectedCatObj ? selectedCatObj.series : timeline;
+  const effectiveTrendMode = selectedCatObj && trendMode === 'categories' ? 'line' : trendMode;
+  const isEmpty = totalDocumentsCount === 0 && totalInvoicesCount === 0;
 
   const firstName = activeMember.name.split(' ')[0];
-  const todayLabel = new Intl.DateTimeFormat('mk-MK', {
-    weekday: 'short',
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-  }).format(new Date());
+  const todayLabel = formatMkDate(new Date());
 
   return (
     <div className="main-area">
       <header className="topbar desktop-only-topbar">
         <div className="topbar-left">
           <span className="topbar-title">Преглед на организацијата</span>
-          <span className="pill-mono">{activeOrg.name} · МКД</span>
+          <span className="pill-mono hide-compact-desktop">{activeOrg.name} · МКД</span>
           {backendLive && (
-            <span className="pill pill-emerald mono" style={{ fontSize: '10px' }}>
+            <span className="pill pill-emerald mono hide-compact-desktop" style={{ fontSize: '10px' }}>
               SQLite зачувано
             </span>
           )}
@@ -59,7 +117,7 @@ export default function DashboardView({
             <ShieldCheck size={14} />
             <span>PII Заштита активна</span>
           </button>
-          <button className="btn" onClick={onExportReport}>
+          <button className="btn" onClick={onExportReport} disabled={isEmpty}>
             <Download size={13} />
             <span>Преземи извештај</span>
           </button>
@@ -83,27 +141,26 @@ export default function DashboardView({
             </div>
             <h1 className="welcome-title">Добредојде, {firstName}</h1>
             <p className="welcome-sub">
-              {totalDocumentsCount === 0 && totalInvoicesCount === 0 ? (
+              {isEmpty ? (
                 <>
-                  Работниот простор е чист и подготвен. Прикачете скенирана фактура, PDF или CSV во{' '}
-                  <strong
-                    style={{ cursor: 'pointer', textDecoration: 'underline', textUnderlineOffset: '2px' }}
-                    onClick={onGoToAudit}
-                  >
-                    Ревизија
-                  </strong>{' '}
-                  за автоматски OCR, PII маскирање и пресметка на метрики.
+                  Работниот простор е чист и подготвен. Прикачете скенирана фактура, PDF или CSV во Ревизија за
+                  автоматски OCR, PII маскирање и пресметка на метрики.
                 </>
               ) : (
                 <>
-                  Евидентирани се <strong className="tabular">{totalDocumentsCount}</strong> документи и{' '}
-                  <strong className="tabular">{totalInvoicesCount}</strong> фактури, со{' '}
+                  Евидентирани се <strong className="tabular">{pluralMk(totalDocumentsCount, 'документ', 'документи')}</strong> и{' '}
+                  <strong className="tabular">{pluralMk(totalInvoicesCount, 'фактура', 'фактури')}</strong>, со{' '}
                   {openFlags.length > 0 ? (
                     <strong
-                      style={{ cursor: 'pointer', textDecoration: 'underline', textUnderlineOffset: '2px', color: 'var(--amber)' }}
+                      style={{
+                        cursor: 'pointer',
+                        textDecoration: 'underline',
+                        textUnderlineOffset: '2px',
+                        color: 'var(--amber)',
+                      }}
                       onClick={onGoToAudit}
                     >
-                      {openFlags.length} AI ознаки за ДДВ проверка
+                      {pluralMk(openFlags.length, 'AI ознака', 'AI ознаки')} за ДДВ проверка
                     </strong>
                   ) : (
                     <strong style={{ color: 'var(--emerald)' }}>0 отворени ознаки за проверка</strong>
@@ -113,17 +170,27 @@ export default function DashboardView({
               )}
             </p>
           </div>
-          <div className="mono" style={{ fontSize: '11px', color: 'var(--outline)', whiteSpace: 'nowrap' }}>
-            {todayLabel}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexShrink: 0 }}>
+            {isEmpty && (
+              <button className="btn btn-sm btn-primary" onClick={onGoToAudit}>
+                <Upload size={12} />
+                <span>Прикачи прва фактура</span>
+              </button>
+            )}
+            <div className="mono" style={{ fontSize: '11px', color: 'var(--outline)', whiteSpace: 'nowrap' }}>
+              {todayLabel}
+            </div>
           </div>
         </div>
 
-        {/* 4 Реални KPI картички (0 демо бројки) */}
+        {/* 4 Реални KPI картички */}
         <div className="kpi-grid-4">
           <div className="card kpi-card">
             <div className="kpi-top">
               <span className="kpi-label">Вкупни обврски</span>
-              <span className="pill pill-neutral mono">{totalInvoicesCount} фактури</span>
+              <span className="pill pill-neutral tabular kpi-badge">
+                {pluralMk(totalInvoicesCount, 'фактура', 'фактури')}
+              </span>
             </div>
             <div className="kpi-value-row">
               <span className="kpi-value tabular">{formatMkd(totalPayables)}</span>
@@ -134,7 +201,7 @@ export default function DashboardView({
           <div className="card kpi-card">
             <div className="kpi-top">
               <span className="kpi-label">Вкупна основица</span>
-              <span className="pill pill-neutral mono">Нето</span>
+              <span className="pill pill-neutral kpi-badge">Нето</span>
             </div>
             <div className="kpi-value-row">
               <span className="kpi-value tabular">{formatMkd(totalNet)}</span>
@@ -145,7 +212,7 @@ export default function DashboardView({
           <div className="card kpi-card">
             <div className="kpi-top">
               <span className="kpi-label">Пресметан ДДВ</span>
-              <span className="pill pill-emerald mono">SQLite</span>
+              <span className="pill pill-emerald kpi-badge">SQLite</span>
             </div>
             <div className="kpi-value-row">
               <span className="kpi-value tabular">{formatMkd(reconciledVat)}</span>
@@ -157,9 +224,11 @@ export default function DashboardView({
             <div className="kpi-top">
               <span className="kpi-label">За проверка</span>
               {openFlags.length > 0 ? (
-                <span className="pill pill-amber mono">{openFlags.length} ознаки</span>
+                <span className="pill pill-amber tabular kpi-badge">
+                  {pluralMk(openFlags.length, 'ознака', 'ознаки')}
+                </span>
               ) : (
-                <span className="pill pill-emerald mono">0 ознаки</span>
+                <span className="pill pill-emerald tabular kpi-badge">0 ознаки</span>
               )}
             </div>
             <div className="kpi-value-row">
@@ -171,45 +240,190 @@ export default function DashboardView({
 
         {/* Графикони */}
         <div className="dash-mid-grid">
-          <div className="card card-padded">
-            <div className="card-header">
+          <div className="card card-padded dash-chart-card">
+            <div className="card-header chart-card-header">
               <div>
-                <h2 className="card-title">Движење на трошоци (МКД)</h2>
-                <div className="card-sub">Реални податоци од прикачените фактури и CSV</div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <h2 className="card-title">
+                    {selectedCatObj ? `Движење · ${selectedCatObj.label}` : 'Движење на трошоци (МКД)'}
+                  </h2>
+                  {selectedCatObj && (
+                    <button
+                      className="pill pill-amber"
+                      style={{ cursor: 'pointer', fontSize: '10.5px' }}
+                      onClick={() => handleSelectCat(null)}
+                    >
+                      Сите категории ×
+                    </button>
+                  )}
+                </div>
+                <div className="card-sub">
+                  {selectedCatObj
+                    ? `${pluralMk(selectedCatObj.count, 'фактура', 'фактури')} · вкупно ${formatMkd(selectedCatObj.amount)} МКД`
+                    : 'Реални податоци од прикачените фактури и CSV'}
+                </div>
               </div>
-              <span className="pill-mono">МКД</span>
+              {!isEmpty && (
+                <div className="chart-mode-tabs" role="tablist" aria-label="Тип на графикон">
+                  <button
+                    className={`chart-mode-btn ${effectiveTrendMode === 'line' ? 'active' : ''}`}
+                    onClick={() => setTrendMode('line')}
+                  >
+                    Линија
+                  </button>
+                  <button
+                    className={`chart-mode-btn ${effectiveTrendMode === 'bars' ? 'active' : ''}`}
+                    onClick={() => setTrendMode('bars')}
+                  >
+                    Столбови
+                  </button>
+                  {!selectedCatObj && (
+                    <button
+                      className={`chart-mode-btn ${effectiveTrendMode === 'categories' ? 'active' : ''}`}
+                      onClick={() => setTrendMode('categories')}
+                    >
+                      Споредба
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
-            <SpendTimelineChart data={timeline} />
+            <div className="dash-chart-body">
+              <SpendTimelineChart
+                data={activeTimeline}
+                mode={effectiveTrendMode}
+                categories={categories}
+              />
+            </div>
           </div>
 
-          <div className="card card-padded">
-            <div className="card-header">
+          <div className="card card-padded dash-chart-card">
+            <div className="card-header chart-card-header">
               <div>
                 <h2 className="card-title">Распределба по категорија</h2>
-                <div className="card-sub">Тековна евиденција</div>
-              </div>
-              <span className="mono" style={{ fontSize: '12px', fontWeight: 600 }}>
-                {formatMkd(totalPayables)} МКД
-              </span>
-            </div>
-            <div className="category-list">
-              {categories.map((cat) => (
-                <div key={cat.label} className="category-row">
-                  <div className="category-meta">
-                    <span style={{ fontWeight: 500, color: 'var(--on-surface)' }}>{cat.label}</span>
-                    <span className="mono" style={{ color: 'var(--on-surface-variant)' }}>
-                      {formatMkd(cat.amount)} МКД
-                    </span>
-                  </div>
-                  <div className="progress-track">
-                    <div
-                      className="progress-fill"
-                      style={{ width: `${cat.amount > 0 ? Math.min(100, cat.pct) : 0}%`, background: cat.color }}
-                    />
-                  </div>
+                <div className="card-sub">
+                  Вкупно <strong className="tabular">{formatMkd(totalPayables)} МКД</strong>
+                  {!isEmpty && ' · кликни за детален график'}
                 </div>
-              ))}
+              </div>
+              {!isEmpty && (
+                <div className="chart-mode-tabs" role="tablist" aria-label="Приказ по категорија">
+                  <button
+                    className={`chart-mode-btn ${catChartView === 'sparkline' ? 'active' : ''}`}
+                    onClick={() => setCatChartView('sparkline')}
+                  >
+                    Линии
+                  </button>
+                  <button
+                    className={`chart-mode-btn ${catChartView === 'bars' ? 'active' : ''}`}
+                    onClick={() => setCatChartView('bars')}
+                  >
+                    Столбови
+                  </button>
+                  <button
+                    className={`chart-mode-btn ${catChartView === 'donut' ? 'active' : ''}`}
+                    onClick={() => setCatChartView('donut')}
+                  >
+                    Кружен
+                  </button>
+                </div>
+              )}
             </div>
+
+            {isEmpty ? (
+              <div
+                style={{
+                  flex: 1,
+                  minHeight: '180px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  fontSize: '12px',
+                  color: 'var(--outline)',
+                  border: '1px dashed var(--outline-variant)',
+                  borderRadius: 'var(--radius-md)',
+                  textAlign: 'center',
+                  padding: '16px',
+                }}
+              >
+                Откако ќе прикачите фактури, секоја категорија ќе прикаже свој графикон и удел во МКД.
+              </div>
+            ) : catChartView === 'donut' ? (
+              <CategoryDonutChart
+                categories={categories}
+                totalPayables={totalPayables}
+                activeDept={selectedCat}
+                onSelectDept={handleSelectCat}
+              />
+            ) : (
+              <div className="category-list">
+                {categories.map((cat) => {
+                  const isSel = selectedCat === cat.dept;
+                  const sharePct = totalPayables > 0 ? Math.round((cat.amount / totalPayables) * 100) : 0;
+                  return (
+                    <div
+                      key={cat.dept}
+                      className={`category-row-card ${isSel ? 'selected' : ''}`}
+                      onClick={() => handleSelectCat(isSel ? null : cat.dept)}
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          handleSelectCat(isSel ? null : cat.dept);
+                        }
+                      }}
+                    >
+                      <div className="category-row-main">
+                        <div className="category-meta">
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', minWidth: 0 }}>
+                            <span className="legend-dot" style={{ background: cat.color }} />
+                            <span
+                              style={{
+                                fontWeight: 500,
+                                color: 'var(--on-surface)',
+                                whiteSpace: 'nowrap',
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                              }}
+                            >
+                              {cat.label}
+                            </span>
+                          </span>
+                          <span
+                            className="tabular"
+                            style={{
+                              color: 'var(--on-surface)',
+                              fontWeight: 600,
+                              fontSize: '12px',
+                              whiteSpace: 'nowrap',
+                              flexShrink: 0,
+                            }}
+                          >
+                            {formatMkd(cat.amount)} МКД
+                          </span>
+                        </div>
+                        <div className="category-sub-meta">
+                          <div className="progress-track" style={{ flex: 1 }}>
+                            <div
+                              className="progress-fill"
+                              style={{
+                                width: `${cat.amount > 0 ? Math.min(100, cat.pct) : 0}%`,
+                                background: cat.color,
+                              }}
+                            />
+                          </div>
+                          <span className="tabular" style={{ fontSize: '10.5px', color: 'var(--outline)', whiteSpace: 'nowrap' }}>
+                            {sharePct}% · {cat.count} фак.
+                          </span>
+                        </div>
+                      </div>
+                      <CategoryMiniChart data={cat.series} color={cat.color} chartType={catChartView} />
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
 
@@ -221,8 +435,8 @@ export default function DashboardView({
               style={{ padding: '16px 18px 12px', marginBottom: 0, borderBottom: '1px solid var(--outline-variant)' }}
             >
               <h2 className="card-title">Преглед по категорија</h2>
-              <span className="mono" style={{ fontSize: '11px', color: 'var(--outline)' }}>
-                {deptStats.length} активни категории
+              <span className="tabular" style={{ fontSize: '11.5px', color: 'var(--outline)' }}>
+                {pluralMk(deptStats.length, 'активна категорија', 'активни категории')}
               </span>
             </div>
 
@@ -246,7 +460,7 @@ export default function DashboardView({
                     {deptStats.map((d) => (
                       <tr key={d.dept} className="clickable" onClick={onGoToAudit}>
                         <td style={{ fontWeight: 500 }}>{d.name}</td>
-                        <td className="right mono">{d.count}</td>
+                        <td className="right tabular">{d.count}</td>
                         <td className="right tabular" style={{ color: 'var(--on-surface-variant)' }}>
                           {formatMkd(d.net)}
                         </td>
@@ -281,7 +495,7 @@ export default function DashboardView({
                       <div className="mobile-metrics-3">
                         <div className="mobile-metric-cell">
                           <span className="mobile-metric-label">Фактури</span>
-                          <span className="mobile-metric-val mono">{d.count}</span>
+                          <span className="mobile-metric-val tabular">{d.count}</span>
                         </div>
                         <div className="mobile-metric-cell">
                           <span className="mobile-metric-label">Основица</span>
@@ -304,8 +518,8 @@ export default function DashboardView({
           <div className="card card-padded" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
             <div className="card-header" style={{ marginBottom: 0 }}>
               <h2 className="card-title">ДДВ и Ревизиски преглед</h2>
-              <span className="mono" style={{ fontSize: '11px', color: 'var(--outline)' }}>
-                {totalDocumentsCount} документи
+              <span className="tabular" style={{ fontSize: '11.5px', color: 'var(--outline)' }}>
+                {pluralMk(totalDocumentsCount, 'документ', 'документи')}
               </span>
             </div>
 
@@ -327,26 +541,40 @@ export default function DashboardView({
             </div>
 
             {openFlags.length > 0 ? (
-              <div
-                style={{
-                  padding: '14px 15px',
-                  borderRadius: 'var(--radius-md)',
-                  border: '1px solid var(--outline-variant)',
-                  background: 'var(--surface-lowest)',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: '7px',
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
-                  <span className="display" style={{ fontSize: '13px', fontWeight: 600 }}>
-                    {openFlags[0].id} · ДДВ проверка
-                  </span>
-                  <span className="pill pill-amber mono">-{formatMkd(openFlags[0].variance)} МКД</span>
-                </div>
-                <p style={{ margin: 0, fontSize: '12px', color: 'var(--on-surface-variant)', lineHeight: '18px' }}>
-                  {openFlags[0].vendor} — AI ознака за проверка ({openFlags[0].vatRate}% → {openFlags[0].expectedVatRate}%). Потврдете со овластен сметководител.
-                </p>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                {openFlags.slice(0, 2).map((flag) => {
+                  const isRateDiff = Number(flag.vatRate) !== Number(flag.expectedVatRate);
+                  return (
+                    <div
+                      key={flag.id}
+                      style={{
+                        padding: '12px 14px',
+                        borderRadius: 'var(--radius-md)',
+                        border: '1px solid var(--outline-variant)',
+                        background: 'var(--surface-lowest)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '5px',
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                        <span className="display" style={{ fontSize: '12.5px', fontWeight: 600 }}>
+                          {flag.id} · {isRateDiff ? 'ДДВ стапка' : 'Математичка проверка'}
+                        </span>
+                        {flag.variance > 0 && (
+                          <span className="pill pill-amber tabular" style={{ fontSize: '10.5px' }}>
+                            -{formatMkd(flag.variance)} МКД
+                          </span>
+                        )}
+                      </div>
+                      <p style={{ margin: 0, fontSize: '12px', color: 'var(--on-surface-variant)', lineHeight: '17px' }}>
+                        {isRateDiff
+                          ? `${flag.vendor} — AI ознака (${flag.vatRate}% → ${flag.expectedVatRate}%). Потврдете со сметководител.`
+                          : `${flag.vendor} — ${flag.reviewNote}`}
+                      </p>
+                    </div>
+                  );
+                })}
               </div>
             ) : (
               <div
@@ -362,7 +590,7 @@ export default function DashboardView({
               >
                 {totalInvoicesCount === 0
                   ? 'Нема отворени ДДВ ознаки. Прикачете фактура или CSV во Ревизија за да започнете.'
-                  : `Сите ${totalInvoicesCount} евидентирани фактури се потврдени во SQLite.`}
+                  : `Сите ${pluralMk(totalInvoicesCount, 'евидентирана фактура е потврдена', 'евидентирани фактури се потврдени')} во SQLite.`}
               </div>
             )}
 
@@ -373,10 +601,13 @@ export default function DashboardView({
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'space-between',
+                gap: '8px',
               }}
             >
               <span style={{ fontSize: '11.5px', color: 'var(--outline)' }}>
-                {openFlags.length > 0 ? `${openFlags.length} отворени ознаки` : 'Нема отворени ознаки'}
+                {openFlags.length > 0
+                  ? `${pluralMk(openFlags.length, 'отворена ознака', 'отворени ознаки')}`
+                  : 'Нема отворени ознаки'}
               </span>
               <button className="btn btn-sm btn-primary" onClick={onGoToAudit}>
                 {totalInvoicesCount === 0 ? <Upload size={12} /> : <ArrowUpRight size={13} />}

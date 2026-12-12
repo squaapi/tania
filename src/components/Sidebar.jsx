@@ -122,6 +122,7 @@ export default function Sidebar({
               return (
                 <div
                   key={org.id}
+                  className="hover-reveal-row"
                   style={{ display: 'flex', alignItems: 'center', gap: '4px', paddingRight: '4px' }}
                 >
                   <button
@@ -152,9 +153,9 @@ export default function Sidebar({
                     {isSelected && <Check size={14} style={{ color: 'var(--emerald)', flexShrink: 0 }} />}
                   </button>
 
-                  {orgs.length > 1 && (
+                  {orgs.length > 1 && !isSelected && (
                     <button
-                      className="icon-btn"
+                      className="icon-btn hover-reveal-action"
                       style={{
                         width: '24px',
                         height: '24px',
@@ -241,6 +242,7 @@ export default function Sidebar({
                         return (
                           <div
                             key={thr.id}
+                            className="hover-reveal-row"
                             style={{ display: 'flex', alignItems: 'center', gap: '2px' }}
                           >
                             <button
@@ -287,8 +289,8 @@ export default function Sidebar({
                             </button>
                             {(auditThreads || []).length > 1 && (
                               <button
-                                className="icon-btn"
-                                style={{ width: '20px', height: '20px', color: 'var(--outline)' }}
+                                className="icon-btn hover-reveal-action"
+                                style={{ width: '22px', height: '22px', color: 'var(--outline)' }}
                                 title="Избриши ставка"
                                 onClick={(e) => {
                                   e.stopPropagation();
@@ -400,8 +402,17 @@ export default function Sidebar({
           <span className="avatar-circle">{activeMember.initials}</span>
           <div style={{ flex: 1, minWidth: 0 }}>
             <div className="user-name">{activeMember.name}</div>
-            <div className="mono" style={{ fontSize: '9.5px', color: backendLive ? 'var(--emerald)' : 'var(--outline)' }}>
-              {backendLive ? 'VEZILKA Активно · qwen4-13' : 'Сервер недостапен'}
+            <div
+              className="mono"
+              style={{
+                fontSize: '9.5px',
+                color: backendLive ? 'var(--emerald)' : 'var(--outline)',
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+              }}
+            >
+              {backendLive ? 'VEZILKA · qwen4-13' : 'Сервер недостапен'}
             </div>
           </div>
           <span className="user-region">{activeMember.region}</span>
@@ -432,6 +443,7 @@ export default function Sidebar({
             {members.map((m) => (
               <div
                 key={m.id}
+                className="hover-reveal-row"
                 style={{ display: 'flex', alignItems: 'center', gap: '4px', paddingRight: '4px' }}
               >
                 <button
@@ -464,9 +476,9 @@ export default function Sidebar({
                   {m.id === activeMember.id && <Check size={14} style={{ color: 'var(--emerald)', flexShrink: 0 }} />}
                 </button>
 
-                {members.length > 1 && (
+                {members.length > 1 && m.id !== activeMember.id && (
                   <button
-                    className="icon-btn"
+                    className="icon-btn hover-reveal-action"
                     style={{ width: '24px', height: '24px', color: 'var(--error)' }}
                     title={`Избриши член ${m.name}`}
                     onClick={(e) => {

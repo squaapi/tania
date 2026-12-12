@@ -15,8 +15,10 @@ import {
   Search,
   Plus,
   MessageSquare,
+  X,
+  ChevronRight,
 } from 'lucide-react';
-import { formatMkd } from '../data/config';
+import { formatMkd, DEPT_LABELS, pluralMk } from '../data/config';
 import { SpendTimelineChart, CategoryBarsChart } from './Charts';
 
 const QUICK_PROMPTS = [
@@ -73,11 +75,11 @@ export default function AuditView({
 
   const cats = metrics?.categories ?? { CLOUD: 0, LOGIS: 0, LEGAL: 0, UTIL: 0, OTHER: 0 };
   const categories = [
-    { dept: 'CLOUD', short: 'ИТ', label: 'ИТ и Облак', amount: cats.CLOUD || 0, color: 'var(--primary)' },
-    { dept: 'LOGIS', short: 'ЛОГ', label: 'Логистика', amount: cats.LOGIS || 0, color: 'var(--secondary)' },
-    { dept: 'LEGAL', short: 'ПРАВ', label: 'Правни услуги', amount: cats.LEGAL || 0, color: 'var(--outline)' },
-    { dept: 'UTIL', short: 'ЕНЕР', label: 'Енергија и Режии', amount: cats.UTIL || 0, color: 'var(--amber)' },
-    { dept: 'OTHER', short: 'ОСТ', label: 'Останато', amount: cats.OTHER || 0, color: 'var(--emerald)' },
+    { dept: 'CLOUD', short: 'ИТ', label: 'ИТ и Облак', amount: cats.CLOUD || 0, color: 'var(--cat-cloud)' },
+    { dept: 'LOGIS', short: 'ЛОГ', label: 'Логистика', amount: cats.LOGIS || 0, color: 'var(--cat-logis)' },
+    { dept: 'LEGAL', short: 'ПРАВ', label: 'Правни услуги', amount: cats.LEGAL || 0, color: 'var(--cat-legal)' },
+    { dept: 'UTIL', short: 'ЕНЕР', label: 'Енергија и Режии', amount: cats.UTIL || 0, color: 'var(--cat-util)' },
+    { dept: 'OTHER', short: 'ОСТ', label: 'Останато', amount: cats.OTHER || 0, color: 'var(--cat-other)' },
   ];
 
   const qLower = searchQuery.trim().toLowerCase();
@@ -167,30 +169,32 @@ export default function AuditView({
         </div>
 
         {mobileTab === 'chat' && (
-          <div className="mobile-thread-strip">
-            {auditThreads.map((thr) => {
-              const isThrActive = activeThread?.id === thr.id;
-              return (
-                <button
-                  key={thr.id}
-                  className={`mobile-thread-pill ${isThrActive ? 'active' : ''}`}
-                  onClick={() => onSelectThread?.(thr.id)}
-                >
-                  <span
-                    style={{
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                    }}
+          <div className="mobile-thread-bar">
+            <div className="mobile-thread-strip">
+              {auditThreads.map((thr) => {
+                const isThrActive = activeThread?.id === thr.id;
+                return (
+                  <button
+                    key={thr.id}
+                    className={`mobile-thread-pill ${isThrActive ? 'active' : ''}`}
+                    onClick={() => onSelectThread?.(thr.id)}
                   >
-                    {thr.title}
-                  </span>
-                </button>
-              );
-            })}
-            <button className="mobile-thread-pill new-pill" onClick={onCreateThread}>
+                    <span
+                      style={{
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {thr.title}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            <button className="mobile-thread-pill new-pill" onClick={onCreateThread} title="Нова ставка">
               <Plus size={11} />
-              <span>Нова ставка</span>
+              <span>Нова</span>
             </button>
           </div>
         )}
@@ -348,13 +352,15 @@ export default function AuditView({
             <div ref={chatEndRef} />
           </div>
 
-          <div className="quick-prompts">
-            {QUICK_PROMPTS.map((q) => (
-              <button key={q} className="quick-chip" disabled={sendingChat} onClick={() => onSendMessage(q)}>
-                {q}
-              </button>
-            ))}
-          </div>
+          {totalDocs > 0 || invoices.length > 0 ? (
+            <div className="quick-prompts">
+              {QUICK_PROMPTS.map((q) => (
+                <button key={q} className="quick-chip" disabled={sendingChat} onClick={() => onSendMessage(q)}>
+                  {q}
+                </button>
+              ))}
+            </div>
+          ) : null}
 
           <form className="composer-dock" onSubmit={handleSubmit}>
             <div className="composer-box">
@@ -373,9 +379,14 @@ export default function AuditView({
                 value={input}
                 disabled={sendingChat}
                 onChange={(e) => setInput(e.target.value)}
-                placeholder="Прашај ја Tania за документи, ДДВ проверка или SQL…"
+                placeholder="Прашај за документи, ДДВ или SQL…"
               />
-              <button type="submit" className="send-btn" disabled={sendingChat} title="Испрати прашање">
+              <button
+                type="submit"
+                className="send-btn"
+                disabled={sendingChat || !input.trim()}
+                title="Испрати прашање"
+              >
                 {sendingChat ? <Loader2 size={14} className="spin" /> : <ArrowUp size={15} />}
               </button>
             </div>
@@ -389,18 +400,6 @@ export default function AuditView({
               <LayoutGrid size={15} style={{ color: 'var(--on-surface)' }} />
               <span className="topbar-title">Бизнис Табла</span>
               <span className="pill-mono">МКД</span>
-              {(activeDept || statusFilter !== 'ALL') && (
-                <button
-                  className="pill pill-amber"
-                  style={{ cursor: 'pointer' }}
-                  onClick={() => {
-                    setActiveDept(null);
-                    setStatusFilter('ALL');
-                  }}
-                >
-                  Филтер: {activeDept || statusFilter} ×
-                </button>
-              )}
             </div>
             <div className="topbar-right">
               <button
@@ -427,7 +426,7 @@ export default function AuditView({
                   </span>
                 </div>
                 <div className="mini-kpi-val tabular">
-                  {formatMkd(totalPayables)} <span style={{ fontSize: '12px' }}>МКД</span>
+                  {formatMkd(totalPayables)} <span className="mini-kpi-unit">МКД</span>
                 </div>
               </div>
 
@@ -437,19 +436,26 @@ export default function AuditView({
                     Пресметан ДДВ
                   </span>
                 </div>
-                <div className="mini-kpi-val tabular">{formatMkd(reconciledVat)} МКД</div>
+                <div className="mini-kpi-val tabular">
+                  {formatMkd(reconciledVat)} <span className="mini-kpi-unit">МКД</span>
+                </div>
               </div>
 
               <div className="card mini-kpi">
                 <div className="kpi-top">
-                  <span className="kpi-label" style={{ fontSize: '11px' }}>
+                  <span className="kpi-label" style={{ fontSize: '11px', whiteSpace: 'nowrap' }}>
                     За проверка
                   </span>
-                  <span className={`pill ${openFlags > 0 ? 'pill-amber' : 'pill-emerald'}`} style={{ fontSize: '10px', padding: '1px 6px' }}>
-                    {openFlags} ознаки
+                  <span
+                    className={`pill ${openFlags > 0 ? 'pill-amber' : 'pill-emerald'} tabular`}
+                    style={{ fontSize: '10px', padding: '1px 6px' }}
+                  >
+                    {pluralMk(openFlags, 'ознака', 'ознаки')}
                   </span>
                 </div>
-                <div className="mini-kpi-val tabular">{formatMkd(pendingAudit)} МКД</div>
+                <div className="mini-kpi-val tabular">
+                  {formatMkd(pendingAudit)} <span className="mini-kpi-unit">МКД</span>
+                </div>
               </div>
 
               <div className="card mini-kpi">
@@ -475,7 +481,7 @@ export default function AuditView({
                     <div className="card-sub">Директно од SQLite</div>
                   </div>
                 </div>
-                <SpendTimelineChart data={timeline} />
+                <SpendTimelineChart data={timeline} compact />
               </div>
 
               <div className="card" style={{ padding: '14px 16px' }}>
@@ -532,32 +538,52 @@ export default function AuditView({
                       style={{ cursor: 'pointer' }}
                       onClick={() => setActiveDept(null)}
                     >
-                      Категорија: {activeDept} ×
+                      Категорија: {DEPT_LABELS[activeDept] || activeDept} ×
                     </button>
                   )}
                 </div>
 
-                <div
-                  className="audit-search-wrap"
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    padding: '4px 10px',
-                    borderRadius: 'var(--radius-full)',
-                    border: '1px solid var(--outline-variant)',
-                    background: 'var(--surface-low)',
-                    minWidth: '180px',
-                  }}
-                >
-                  <Search size={12} style={{ color: 'var(--outline)' }} />
-                  <input
-                    className="composer-input"
-                    style={{ fontSize: '11.5px' }}
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Пребарај фактура…"
-                  />
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flex: '1 1 180px', justifyContent: 'flex-end' }}>
+                  {(qLower || activeDept || statusFilter !== 'ALL') && (
+                    <span className="tabular" style={{ fontSize: '11px', color: 'var(--outline)', whiteSpace: 'nowrap' }}>
+                      {filteredInvoices.length} / {invoices.length}
+                    </span>
+                  )}
+                  <div
+                    className="audit-search-wrap"
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                      padding: '4px 8px 4px 10px',
+                      borderRadius: 'var(--radius-full)',
+                      border: '1px solid var(--outline-variant)',
+                      background: 'var(--surface-low)',
+                      minWidth: '170px',
+                      maxWidth: '240px',
+                      flex: 1,
+                    }}
+                  >
+                    <Search size={12} style={{ color: 'var(--outline)', flexShrink: 0 }} />
+                    <input
+                      className="composer-input"
+                      style={{ fontSize: '11.5px', minWidth: 0 }}
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Пребарај фактура…"
+                    />
+                    {searchQuery && (
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        style={{ width: '18px', height: '18px' }}
+                        onClick={() => setSearchQuery('')}
+                        title="Исчисти пребарување"
+                      >
+                        <X size={11} />
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
 
@@ -611,15 +637,15 @@ export default function AuditView({
                               onInspectScan(inv);
                             }}
                           >
-                            <td className="mono" style={{ fontWeight: 600 }}>
+                            <td className="mono" style={{ fontWeight: 600, whiteSpace: 'nowrap' }}>
                               {inv.id}
                             </td>
                             <td style={{ fontWeight: 500 }}>{inv.vendor}</td>
-                            <td className="mono" style={{ fontSize: '11.5px', color: 'var(--outline)' }}>
+                            <td className="mono" style={{ fontSize: '11.5px', color: 'var(--outline)', whiteSpace: 'nowrap' }}>
                               {inv.date}
                             </td>
-                            <td className="right tabular" style={{ fontWeight: 600 }}>
-                              {formatMkd(displayAmount)} МКД
+                            <td className="right tabular" style={{ fontWeight: 600, whiteSpace: 'nowrap' }}>
+                              {formatMkd(displayAmount)}
                             </td>
                             <td className="right">
                               {isFlag ? (
@@ -667,11 +693,27 @@ export default function AuditView({
                             )}
                           </div>
                           <div className="mobile-list-row-bottom">
-                            <span style={{ fontSize: '13px', fontWeight: 500, color: 'var(--on-surface)', minWidth: 0 }}>
-                              {inv.vendor}
-                            </span>
-                            <span className="tabular" style={{ fontSize: '13px', fontWeight: 600, whiteSpace: 'nowrap' }}>
+                            <div style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                              <span style={{ fontSize: '13px', fontWeight: 500, color: 'var(--on-surface)' }}>
+                                {inv.vendor}
+                              </span>
+                              <span style={{ fontSize: '10.5px', color: 'var(--outline)' }}>
+                                {inv.deptFull || DEPT_LABELS[inv.dept] || inv.dept}
+                              </span>
+                            </div>
+                            <span
+                              className="tabular"
+                              style={{
+                                fontSize: '13px',
+                                fontWeight: 600,
+                                whiteSpace: 'nowrap',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '4px',
+                              }}
+                            >
                               {formatMkd(displayAmount)} МКД
+                              <ChevronRight size={13} style={{ color: 'var(--outline)' }} />
                             </span>
                           </div>
                         </button>

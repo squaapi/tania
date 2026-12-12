@@ -11,6 +11,7 @@ import {
   Moon,
   ChevronsUpDown,
   X,
+  Menu,
 } from 'lucide-react';
 import { EXTENSIONS_META, formatMkd } from './data/config';
 import Sidebar from './components/Sidebar';
@@ -472,7 +473,7 @@ export default function App() {
       type: 'thread',
       id: threadId,
       title: `Бришење на ставка`,
-      subtitle: `Дали сте сигурни дека сакате да го избришете разговорот „${t?.title || 'Ставка'}“?`,
+      subtitle: `Дали сте сигурни дека сакате да ја избришете ставката „${t?.title || 'Ставка'}“? Прикачените документи и фактури остануваат зачувани.`,
     });
   };
 
@@ -718,11 +719,12 @@ export default function App() {
           onClick={() => setMobileMenuOpen(true)}
           title="Отвори мени, организации и споделени датотеки"
         >
+          <Menu size={17} style={{ color: 'var(--on-surface-variant)', flexShrink: 0 }} />
           <span className="brand-mark">T</span>
           <div className="mobile-brand-text">
             <div className="mobile-brand-title-row">
               <span>Tania</span>
-              <ChevronsUpDown size={12} style={{ color: 'var(--outline)' }} />
+              <ChevronsUpDown size={11} style={{ color: 'var(--outline)' }} />
             </div>
             <div className="mobile-brand-sub">{activeOrg.name}</div>
           </div>
@@ -758,7 +760,7 @@ export default function App() {
           )}
 
           <button
-            className="icon-btn"
+            className="icon-btn mobile-theme-btn"
             onClick={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
             title={theme === 'light' ? 'Темен режим' : 'Светол режим'}
           >
